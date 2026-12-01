@@ -47,3 +47,18 @@ def test_fetch_detection_maps_to_action(tmp_path):
     assert "// page /p: POST /api/cats maps to action app.v1.Routes/Cats" in s
     assert "GET /nope: no matching route in inventory" in s
     assert "data-todo" in s
+
+
+def test_express_literal_handlers(tmp_path):
+    from torporea.express_body import handler_results
+    (tmp_path / "s.js").write_text(
+        "app.get('/ping', (req, res) => res.send('pong'));\n"
+        "app.get('/info', (req, res) => { return res.json({ name: 'x', n: [1, 2], ok: true }); });\n"
+        "app.post('/calc', (req, res) => { const a = 1; res.json({a}); });\n"
+        "app.get('/dyn', (req, res) => res.json({t: Date.now()}));\n", encoding="utf-8")
+    r = handler_results(str(tmp_path))
+    assert r[("GET", "/ping")] == "pong"
+    assert r[("GET", "/info")] == '{"name":"x","n":[1,2],"ok":true}'
+    assert ("POST", "/calc") not in r and ("GET", "/dyn") not in r
+    s = render([("express", "GET", "/ping", "s.js"), ("express", "POST", "/calc", "s.js")], src_root=str(tmp_path))
+    assert 'Ok("pong".to_string())' in s and "TODO: port POST /calc" in s

@@ -6,6 +6,7 @@ GET routes get a `Get` prefix so Reaxt exposes them as queries.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 
@@ -72,6 +73,10 @@ def match_fetch(meth: str, url: str, action_names: list):
 
 def render(routes: list, name: str = "ported-app", pages: list = (), src_root: str = "") -> str:
     seen, consts, regs, names = set(), [], [], []
+    literal = {}
+    if src_root:
+        from .express_body import handler_results
+        literal = handler_results(src_root)
     for fw, m, path, f in routes:
         mn = _method_name(m, path)
         i = 2
@@ -83,7 +88,11 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
         c = re.sub(r"(?<!^)(?=[A-Z])", "_", mn).upper()
         consts.append(f'    const {c}: reaxt_actions::Action<(), String> = reaxt_actions::Action::new("app.v1.Routes", "{mn}");')
         msg = f"TODO: port {m} {path} from {f} ({fw})".replace('"', "'")
-        regs.append(f'                .action(&{c}, |_, _: ()| Err(reaxt::backend::Denied::new(501, "{msg}")))')
+        if fw == "express" and (m, path) in literal:
+            lit = json.dumps(literal[(m, path)])
+            regs.append(f'                .action(&{c}, |_, _: ()| Ok({lit}.to_string()))  // ported: literal response of {m} {path}')
+        else:
+            regs.append(f'                .action(&{c}, |_, _: ()| Err(reaxt::backend::Denied::new(501, "{msg}")))')
     pg = []
     for route, f in pages:
         fetched = []

@@ -187,3 +187,7 @@
 - 2026-11-28 now() の year/month/day/hour/dayOfWeek / Carbon properties (113 tests pass)
 - 2026-11-28 now()->minute/second / Minute and second (113 tests pass)
 - 2026-11-28 toDateString() など / Date string helpers (113 tests pass)
+
+## 2026-12-02 Express 自明ハンドラーの変換 / Trivial Express handlers
+**日本語**: Express の**自明なハンドラー**(本体が `res.json(<JSONリテラル>)` / `res.send('文字列')` だけ、`return` と `status(200)` は可)を、Reaxt アクションの**リテラル応答**へ変換します(`express_body.py`)。それ以外(変数・計算・DB・`req` の利用)は従来どおり501のTODO。**実機確認**: 生成サーバーを起動し curl で `GetPing`→200 `"pong"`、`GetInfo`→200(JSON文字列)、変換できない `Calc`→501 を確認、`cargo build` 成功、テスト115件成功。**注意**: 出力型が `String` のため JSON は文字列として返ります(型付き出力は未了)。ステータスコード指定・ミドルウェア・Nest の本体は未対応。
+**English**: **Trivial Express handlers** (the body is only `res.json(<JSON literal>)` or `res.send('string')`, optionally `return`ed and `status(200)`) are converted into **literal responses** of Reaxt actions (`express_body.py`). Anything else (variables, computation, DB, use of `req`) stays a 501 TODO. **Verified on a real run**: the generated server answered `GetPing` 200 `"pong"`, `GetInfo` 200 (a JSON string) and the unconvertible `Calc` 501 via curl; `cargo build` passes; 115 tests pass. **Note**: the output type is `String`, so JSON comes back as a string (typed output is open). Status-code handling, middleware and Nest bodies are not handled.

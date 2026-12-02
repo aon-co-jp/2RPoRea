@@ -93,7 +93,8 @@ def test_express_redirect_and_headers(tmp_path):
     assert r[("GET", "/moved")].status == 301
     assert r[("GET", "/h")].headers == [("X-Trace", "t1")] and r[("GET", "/h")].status == 201
     assert r[("GET", "/c")].redirect == "/z" and r[("GET", "/c")].headers == [("X-A", "a")]
-    assert all(k not in r for k in [("GET", "/bad"), ("GET", "/badloc"), ("GET", "/odd")])
+    assert all(k not in r for k in [("GET", "/bad"), ("GET", "/odd")])
+    assert r[("GET", "/badloc")].redirect_parts == [("lit", "/u/"), ("param", "id")] and r[("GET", "/badloc")].status == 302
     s = render([("express", "GET", "/old", "s.js"), ("express", "GET", "/h", "s.js"), ("express", "GET", "/c", "s.js"),
                 ("express", "GET", "/bad", "s.js")], src_root=str(tmp_path))
     assert 'ActionReply::redirect(302, "/new")' in s

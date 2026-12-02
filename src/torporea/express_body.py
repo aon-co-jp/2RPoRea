@@ -382,6 +382,10 @@ _NEST_METHOD = re.compile(r"@(Get|Post|Put|Patch|Delete)\(\s*['\"`]?([^'\"`)]*)[
                           r"@Redirect\(\s*['\"`]([^'\"`]+)['\"`]\s*(?:,\s*(\d+))?\s*\)")
 
 
+_NEST_RET = re.compile(r"@(Get|Post|Put|Patch|Delete)\(\s*['\"`]?([^'\"`)]*)['\"`]?\s*\)\s*(?:@HttpCode\(\s*(\d{3})\s*\)\s*)?"
+                       r"(?:async\s+)?\w+\s*\(\s*\)\s*(?::\s*[\w<>\[\]]+\s*)?\{\s*return\s+([^;{}]*(?:\{[^{}]*\})?[^;{}]*?)\s*;?\s*\}", re.S)
+
+
 def nest_results(t: str) -> dict:
     """{(METHOD, path): Handler} for Nest `@Get('x') @Redirect('url', 301)` methods (static redirect only)."""
     out = {}
@@ -395,6 +399,13 @@ def nest_results(t: str) -> dict:
             continue
         full = (base.rstrip("/") + "/" + path.strip("/")).rstrip("/") or "/"
         out[(m.upper(), full)] = Handler(status, None, redirect=url)
+    for m, path, code, expr in _NEST_RET.findall(t):
+        v = _js_literal(expr)
+        if v is None:
+            continue
+        status = int(code) if code else (201 if m == "Post" else 200)
+        full = (base.rstrip("/") + "/" + path.strip("/")).rstrip("/") or "/"
+        out[(m.upper(), full)] = Handler(status, v, is_send=isinstance(v, str))
     return out
 
 

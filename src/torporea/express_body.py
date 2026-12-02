@@ -403,7 +403,22 @@ def nest_results(t: str) -> dict:
         refs = {}
         for kind, key, var in re.findall(r"@(Param|Query|Body)\(\s*['\"](\w+)['\"]\s*\)\s*(\w+)", args):
             refs[var] = '"@@%s:%s"' % ("params" if kind == "Param" else "query", key)
-        if args.strip() and len(refs) != len([a for a in args.split(",") if a.strip()]):
+        dtos = re.findall(r"@Body\(\s*\)\s*(\w+)\s*(?::\s*[\w<>\[\]]+)?", args)
+        for dv in dtos:  # whole-body dto: only `dto.field` reads are supported (treated like @Body('field'))
+            fields = set(re.findall(r"\b%s\.(\w+)" % re.escape(dv), expr))
+            if re.search(r"(?<![\w.])%s\b(?!\.)" % re.escape(dv), expr):
+                fields = None  # the dto itself is used (spread/return): not supported
+            if fields:
+                expr = re.sub(r"\b%s\.(\w+)" % re.escape(dv), lambda x: '"@@query:%s"' % x.group(1), expr)
+                refs[dv] = None
+            else:
+                refs = {"__bad__": 1}
+        if "__bad__" in refs:
+            continue
+        for dv in dtos:
+            refs.pop(dv, None)
+        nargs = len([a for a in re.split(r",(?![^()]*\))", args) if a.strip()])
+        if args.strip() and len(refs) + len(dtos) != nargs:
             continue  # other parameter kinds (@Body, @Req, ...) are not supported
         if refs:
             expr = re.sub(r"([{,]\s*)(\w+)(\s*[,}])", lambda x: x.group(1) + x.group(2) + ": " + x.group(2) + x.group(3) if x.group(2) in refs else x.group(0), expr)

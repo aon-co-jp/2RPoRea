@@ -43,3 +43,22 @@ export class A {
     out = render(routes, "t", src_root=str(tmp_path))
     assert "TODO: port" not in out, out
     assert "202" in out and "201" in out and "hello" in out
+
+
+def test_nest_param_and_query(tmp_path):
+    src = """@Controller('u')
+export class U {
+  @Get(':id')
+  one(@Param('id') id: string) { return { id }; }
+  @Get('name/:n')
+  nm(@Param('n') n: string) { return n; }
+  @Get('bad/:id')
+  bad(@Body() b: any) { return 'x'; }
+}
+"""
+    (tmp_path / "u.controller.ts").write_text(src, encoding="utf-8")
+    routes = inventory(str(tmp_path))["routes"]
+    out = render(routes, "t", src_root=str(tmp_path))
+    assert "TODO: port GET /u/:id" not in out and "@@" not in out, out
+    assert "TODO: port GET /u/name/:n" not in out, out
+    assert "TODO: port GET /u/bad/:id" in out

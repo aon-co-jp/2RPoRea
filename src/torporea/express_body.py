@@ -383,7 +383,7 @@ _NEST_METHOD = re.compile(r"@(Get|Post|Put|Patch|Delete)\(\s*['\"`]?([^'\"`)]*)[
 
 
 _NEST_RET = re.compile(r"@(Get|Post|Put|Patch|Delete)\(\s*['\"`]?([^'\"`)]*)['\"`]?\s*\)\s*(?:@HttpCode\(\s*(\d{3})\s*\)\s*)?"
-                       r"(?:async\s+)?\w+\s*\(\s*\)\s*(?::\s*[\w<>\[\]]+\s*)?\{\s*return\s+([^;{}]*(?:\{[^{}]*\})?[^;{}]*?)\s*;?\s*\}", re.S)
+                       r"(?:async\s+)?\w+\s*\(((?:[^()]|\([^()]*\))*)\)\s*(?::\s*[\w<>\[\]]+\s*)?\{\s*return\s+([^;{}]*(?:\{[^{}]*\})?[^;{}]*?)\s*;?\s*\}", re.S)
 
 
 def nest_results(t: str) -> dict:
@@ -399,7 +399,15 @@ def nest_results(t: str) -> dict:
             continue
         full = (base.rstrip("/") + "/" + path.strip("/")).rstrip("/") or "/"
         out[(m.upper(), full)] = Handler(status, None, redirect=url)
-    for m, path, code, expr in _NEST_RET.findall(t):
+    for m, path, code, args, expr in _NEST_RET.findall(t):
+        refs = {}
+        for kind, key, var in re.findall(r"@(Param|Query)\(\s*['\"](\w+)['\"]\s*\)\s*(\w+)", args):
+            refs[var] = '"@@%s:%s"' % ("params" if kind == "Param" else "query", key)
+        if args.strip() and len(refs) != len([a for a in args.split(",") if a.strip()]):
+            continue  # other parameter kinds (@Body, @Req, ...) are not supported
+        if refs:
+            expr = re.sub(r"([{,]\s*)(\w+)(\s*[,}])", lambda x: x.group(1) + x.group(2) + ": " + x.group(2) + x.group(3) if x.group(2) in refs else x.group(0), expr)
+            expr = re.sub(r"(?<![\w\"'])(\w+)(?![\w\"']|\s*:)", lambda x: refs.get(x.group(1), x.group(0)), expr)
         v = _js_literal(expr)
         if v is None:
             continue

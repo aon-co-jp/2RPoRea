@@ -3,7 +3,9 @@
 The JSON literal becomes `reaxt_actions::wire_struct!` structs (bool/i64/f64/String/Vec/nested structs),
 `req.params.x` / `req.query.x` become fields of a typed input struct (path params are always inputs;
 query values are `Option<String>`). `res.status(4xx/5xx)` becomes `Err(Denied::new(N, msg))`.
-A 2xx status other than 200 (e.g. 201) is emitted with `action_status` (needs Reaxt with `method_status`); 3xx cannot be expressed (Reaxt answers 200) and is noted, not hidden.
+A 2xx status other than 200 (e.g. 201) is emitted with `action_status` (needs Reaxt with `method_status`).
+`res.redirect(..)` and literal response headers (`res.set(..)`) are emitted with `action_reply` (needs Reaxt with `method_reply`);
+a bare 3xx status without redirect() has no Location, so it is noted and answered with 200, not hidden.
 Shapes that cannot be typed (null, empty or mixed arrays, odd keys) return None so the caller falls
 back to the plain String literal.
 """
@@ -124,9 +126,16 @@ def _message(h) -> str:
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
+def _hdrs(h) -> str:
+    return "".join('.header(%s, %s)' % (json.dumps(k), json.dumps(v, ensure_ascii=False)) for k, v in h.headers)
+
+
 def emit(mn: str, const: str, path: str, h):
     """(defs, const_decl_types, closure_source, notes) for a literal handler, or None when it needs the String fallback."""
     refs = []
+    if h.redirect and h.value is None:
+        return [], ("()", "String"), '@reply |_, _: ()| Ok(reaxt_actions::ActionReply::redirect(%d, %s)%s)' % (
+            h.status, json.dumps(h.redirect, ensure_ascii=False), _hdrs(h)), []
     _collect_refs(h.value, refs)
     path_params = re.findall(r":(\w+)", path)
     bad = [n for n in path_params if not _IDENT.match(n) or n in _KW]
@@ -150,13 +159,18 @@ def emit(mn: str, const: str, path: str, h):
     if status >= 400:
         msg = _message(h).replace("\\", "\\\\").replace('"', '\\"')
         closure = '|_, %s: %s| Err(reaxt::backend::Denied::new(%d, "%s"))' % ("_i" if fields else "_", tin, status, msg)
+        if h.headers:
+            notes.append("response headers are dropped on error responses")
         return defs, (tin, "String"), closure, notes
     ok2xx = 200 < status < 300
     if 300 <= status < 400:
         notes.append("status %d cannot be set by a Reaxt action (it answers 200)" % status)
-    pre = "@status " if ok2xx else ""
+    reply = bool(h.headers)
+    pre = "@reply " if reply else ("@status " if ok2xx else "")
 
     def _ok(body):
+        if reply:
+            return "Ok(reaxt_actions::ActionReply::status(%d, %s)%s)" % (status, body, _hdrs(h))
         return "Ok((%d, %s))" % (status, body) if ok2xx else "Ok(%s)" % body
 
     if h.is_send:

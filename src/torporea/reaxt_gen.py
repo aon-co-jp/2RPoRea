@@ -97,10 +97,12 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
             defs.extend(edefs)
             note = "; ".join(enotes)
             act = "action"
-            if closure.startswith("@status "):
+            if closure.startswith("@reply "):
+                act, closure = "action_reply", closure[len("@reply "):]
+            elif closure.startswith("@status "):
                 act, closure = "action_status", closure[len("@status "):]
             regs.append(f'                .{act}(&{c}, {closure})  // ported: literal response of {m} {path}' + (f" ({note})" if note else ""))
-        elif fw == "express" and (m, path) in literal and literal[(m, path)].status < 400 and "@@" not in json.dumps(literal[(m, path)].value):
+        elif fw == "express" and (m, path) in literal and literal[(m, path)].status < 400 and not literal[(m, path)].headers and not literal[(m, path)].redirect and "@@" not in json.dumps(literal[(m, path)].value):
             h = literal[(m, path)]
             lit = h.value if h.is_send else json.dumps(h.value, ensure_ascii=False, separators=(",", ":"))
             regs.append(f'                .action(&{c}, |_, _: ()| Ok({json.dumps(lit, ensure_ascii=False)}.to_string()))  // ported: literal response (untyped JSON string) of {m} {path}')

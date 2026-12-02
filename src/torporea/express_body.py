@@ -1,12 +1,14 @@
 """Translate trivial Express handlers into literal Reaxt action results.
 
 Only a handler whose whole body is one `res.json(<JSON literal>)` / `res.send('<string>')`
-(optionally `return`ed, optionally `res.status(200)`) is translated. Anything else stays a 501 TODO.
+(optionally `return`ed, optionally `res.status(N)`) is translated. `res.redirect([N,] 'url')` and literal response
+headers (`res.set('K','V')`, `res.set({K:'V'})`, `res.header(..)`, `res.setHeader(..)`, as chain links or leading
+statements) are translated too. Anything else stays a 501 TODO.
 """
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 import re
 
@@ -21,6 +23,8 @@ class Handler:
     status: int          # status written with res.status(N); 200 when absent
     value: object        # parsed literal (refs to req.params/req.query are "@@params:x" / "@@query:x" strings)
     is_send: bool = False
+    redirect: str = ""   # res.redirect target (a string literal); value is None then
+    headers: list = field(default_factory=list)   # [(name, value)] literal response headers
 
 
 def _balanced(text: str, i: int, open_c: str, close_c: str):
@@ -73,25 +77,127 @@ def _js_literal(src: str):
         return None
 
 
+_HOST_HEADERS = {"content-length", "content-type", "transfer-encoding", "connection"}
+_REDIRECT = (301, 302, 303, 307, 308)
+
+
+def _split_args(arg: str):
+    """Split call arguments on top-level commas (outside strings and brackets)."""
+    out, depth, q, cur, i = [], 0, None, [], 0
+    while i < len(arg):
+        c = arg[i]
+        if q:
+            cur.append(c)
+            if c == "\\" and i + 1 < len(arg):
+                i += 1; cur.append(arg[i])
+            elif c == q:
+                q = None
+        elif c in "'\"`":
+            q = c; cur.append(c)
+        elif c in "([{":
+            depth += 1; cur.append(c)
+        elif c in ")]}":
+            depth -= 1; cur.append(c)
+        elif c == "," and depth == 0:
+            out.append("".join(cur)); cur = []
+        else:
+            cur.append(c)
+        i += 1
+    if "".join(cur).strip():
+        out.append("".join(cur))
+    return out
+
+
+def _header_pairs(args: list):
+    """[(name, value)] from res.set('K','V') / res.set({K:'V'}); None when not plain string literals."""
+    if len(args) == 2:
+        k, v = _js_literal(args[0]), _js_literal(args[1])
+        pairs = [(k, v)] if isinstance(k, str) and isinstance(v, str) else None
+    elif len(args) == 1:
+        d = _js_literal(args[0])
+        pairs = list(d.items()) if isinstance(d, dict) and all(isinstance(x, str) for x in d.values()) else None
+    else:
+        pairs = None
+    if not pairs:
+        return None
+    for k, v in pairs:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", k) or k.lower() in _HOST_HEADERS or re.search(r"[\r\n\x00]", v):
+            return None
+    return pairs
+
+
 def _body_result(body: str, req: str, res: str):
     b = body.strip().rstrip(";").strip()
+    headers, status = [], None
+    # leading statements: res.set(..); res.status(N);
+    while True:
+        m = re.match(r"%s\s*\.\s*(set|header|setHeader|status)\(" % re.escape(res), b)
+        if not m:
+            break
+        end = _balanced(b, m.end() - 1, "(", ")")
+        rest = b[end:].lstrip() if end else ""
+        if end is None or not rest.startswith(";"):
+            break
+        args = _split_args(b[m.end():end - 1])
+        if m.group(1) == "status":
+            if len(args) != 1 or not re.fullmatch(r"\s*\d{3}\s*", args[0]):
+                return None
+            status = int(args[0])
+        else:
+            hp = _header_pairs(args)
+            if hp is None:
+                return None
+            headers += hp
+        b = rest[1:].strip()
     b = re.sub(r"^return\s+", "", b)
-    m = re.match(r"%s\s*\.\s*(?:status\(\s*(\d{3})\s*\)\s*\.\s*)?(json|send)\(" % re.escape(res), b)
+    m = re.match(r"%s\b" % re.escape(res), b)
     if not m:
         return None
-    start = m.end() - 1
-    end = _balanced(b, start, "(", ")")
-    if end is None or b[end:].strip():
-        return None
-    arg = b[start + 1:end - 1]
+    pos = m.end()
+    while True:
+        m = re.compile(r"\s*\.\s*(status|set|header|setHeader|json|send|redirect)\(").match(b, pos)
+        if not m:
+            return None
+        end = _balanced(b, m.end() - 1, "(", ")")
+        if end is None:
+            return None
+        name, args = m.group(1), _split_args(b[m.end():end - 1])
+        pos = end
+        if name in ("status", "set", "header", "setHeader"):
+            if name == "status":
+                if len(args) != 1 or not re.fullmatch(r"\s*\d{3}\s*", args[0]):
+                    return None
+                status = int(args[0])
+            else:
+                hp = _header_pairs(args)
+                if hp is None:
+                    return None
+                headers += hp
+            continue
+        if b[pos:].strip():
+            return None
+        break
+    if name == "redirect":
+        if len(args) == 2:
+            if not re.fullmatch(r"\s*\d{3}\s*", args[0]):
+                return None
+            status, url = int(args[0]), _js_literal(args[1])
+        elif len(args) == 1:
+            status, url = status or 302, _js_literal(args[0])
+        else:
+            return None
+        if status not in _REDIRECT or not isinstance(url, str) or not url or re.search(r"[\r\n\x00]", url):
+            return None
+        return Handler(status, None, False, url, headers)
+    arg = ",".join(args)
     if req:
         arg = re.sub(r"\b%s\s*\.\s*(params|query)\s*\.\s*(\w+)" % re.escape(req), r'"@@\1:\2"', arg)
     v = _js_literal(arg)
     if v is None:
         return None
-    if m.group(2) == "send" and not isinstance(v, str):
+    if name == "send" and not isinstance(v, str):
         return None
-    return Handler(int(m.group(1) or 200), v, m.group(2) == "send")
+    return Handler(status or 200, v, name == "send", "", headers)
 
 
 def handler_results(root: str) -> dict:

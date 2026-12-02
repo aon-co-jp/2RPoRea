@@ -23,4 +23,23 @@ def test_nest_static_redirect(tmp_path):
     out = render(routes, "t", src_root=str(tmp_path))
     assert "ActionReply::redirect(301, \"/docs/new\")" in out
     assert "ActionReply::redirect(302, \"https://example.com\")" in out
-    assert "TODO: port GET /docs/plain" in out
+    assert "TODO: port GET /docs/plain" not in out  # a literal return is converted too
+
+
+def test_nest_literal_return_and_httpcode(tmp_path):
+    src = """@Controller('api')
+export class A {
+  @Get('hi')
+  hi() { return 'hello'; }
+  @Post('make')
+  @HttpCode(202)
+  make() { return { ok: true }; }
+  @Post('mk2')
+  mk2() { return { ok: 1 }; }
+}
+"""
+    (tmp_path / "a.controller.ts").write_text(src, encoding="utf-8")
+    routes = inventory(str(tmp_path))["routes"]
+    out = render(routes, "t", src_root=str(tmp_path))
+    assert "TODO: port" not in out, out
+    assert "202" in out and "201" in out and "hello" in out

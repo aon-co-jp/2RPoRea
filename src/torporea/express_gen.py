@@ -5,7 +5,7 @@ The JSON literal becomes `reaxt_actions::wire_struct!` structs (bool/i64/f64/Str
 query values are `Option<String>`). `res.status(4xx/5xx)` becomes `Err(Denied::new(N, msg))`.
 A 2xx status other than 200 (e.g. 201) is emitted with `action_status` (needs Reaxt with `method_status`).
 `res.redirect(..)` and literal response headers (`res.set(..)`) are emitted with `action_reply` (needs Reaxt with `method_reply`);
-`res.redirect(`/u/${req.params.id}`)` (or `'/u/' + req.params.id`) is emitted with the values percent-encoded and the target forced to start with a literal `/`; `res.cookie(..)`, `res.clearCookie(name, {path, domain})` and `res.type(..)` are emitted too, and `req.query.x` is allowed in such redirects (value `Option<String>`, empty when absent);
+`res.redirect(`/u/${req.params.id}`)` (or `'/u/' + req.params.id`) is emitted with the values percent-encoded and the target forced to start with a literal `/`; `res.cookie(..)`, `res.clearCookie(name, {path, domain})` and `res.type(..)` are emitted too, and `res.cookie(n, v, {signed: true})` is emitted as a cookie-parser style `s:<v>.<HMAC-SHA256 base64>` value signed at run time with the secret from the environment variable `COOKIE_SECRET` (never in the code; 500 when unset) and `req.signedCookies.x` in a json/send value reads and verifies it (empty string when absent or tampered); `req.query.x` is allowed in such redirects (value `Option<String>`, empty when absent);
 a bare 3xx status without redirect() has no Location, so it is noted and answered with 200, not hidden.
 Shapes that cannot be typed (null, empty or mixed arrays, odd keys) return None so the caller falls
 back to the plain String literal.
@@ -28,7 +28,7 @@ class _Unsupported(Exception):
 def _ref(v):
     if isinstance(v, str) and v.startswith("@@"):
         kind, _, name = v[2:].partition(":")
-        if kind in ("params", "query") and _IDENT.match(name) and name not in _KW:
+        if kind in ("params", "query", "signed") and _IDENT.match(name) and name not in _KW:
             return kind, name
     return None
 
@@ -43,7 +43,7 @@ def _sig(v):
     if isinstance(v, str):
         r = _ref(v)
         if r:
-            return "OS" if r[0] == "query" else "S"
+            return "OS" if r[0] == "query" else "S"  # signed -> String (empty when absent or tampered)
         return "S"
     if isinstance(v, list):
         if not v:
@@ -96,6 +96,8 @@ def _expr(v, sig, name: str) -> str:
     if sig in ("S", "OS"):
         r = _ref(v)
         if r:
+            if r[0] == "signed":
+                return 'signed_cookie_value(c, "%s")' % r[1]
             return ("i.%s.clone()" % r[1])
         return "%s.to_string()" % json.dumps(v, ensure_ascii=False)
     if sig[0] == "L":
@@ -127,8 +129,15 @@ def _message(h) -> str:
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
+def _hv(v) -> str:
+    sc = getattr(v, "raw", None)
+    if sc is not None:  # SignedCookie: HMAC at run time with the secret from the environment
+        return 'sign_cookie_header(%s, %s, %s)?' % (json.dumps(v.name), json.dumps(v.raw, ensure_ascii=False), json.dumps(v.attrs))
+    return json.dumps(v, ensure_ascii=False)
+
+
 def _hdrs(h) -> str:
-    return ('.content_type(%s)' % json.dumps(h.content_type) if h.content_type and not h.redirect and not h.redirect_parts else "") + "".join('.header(%s, %s)' % (json.dumps(k), json.dumps(v, ensure_ascii=False)) for k, v in h.headers)
+    return ('.content_type(%s)' % json.dumps(h.content_type) if h.content_type and not h.redirect and not h.redirect_parts else "") + "".join('.header(%s, %s)' % (json.dumps(k), _hv(v)) for k, v in h.headers)
 
 
 def emit(mn: str, const: str, path: str, h):
@@ -165,9 +174,12 @@ def emit(mn: str, const: str, path: str, h):
     for kind, name in refs:
         if kind == "query" and name not in dict(fields):
             fields.append((name, "Option<String>"))
+        elif kind == "signed":
+            pass
         elif kind == "params" and name not in dict(fields):
             return None  # param not in the route path: not expressible
     defs, notes = [], []
+    cv = "c" if any(k == "signed" for k, _ in refs) else "_"
     if fields:
         iname = mn + "In"
         decl = ", ".join("%s: %s" % f for f in fields)
@@ -196,12 +208,12 @@ def emit(mn: str, const: str, path: str, h):
     if h.is_send:
         tout = "String"
         if _ref(h.value):
-            body = _expr(h.value, "S", mn) if _ref(h.value)[0] == "params" else None
+            body = _expr(h.value, "S", mn) if _ref(h.value)[0] in ("params", "signed") else None
             if body is None:
                 return None
         else:
             body = "%s.to_string()" % json.dumps(h.value, ensure_ascii=False)
-        closure = pre + "|_, %s: %s| %s" % ("i" if fields else "_", tin, _ok(body))
+        closure = pre + "|%s, %s: %s| %s" % (cv, "i" if fields else "_", tin, _ok(body))
         return defs, (tin, tout), closure, notes
     try:
         sig = _sig(h.value)
@@ -213,5 +225,5 @@ def emit(mn: str, const: str, path: str, h):
     out_defs: list = []
     tout = _type(sig, mn + "Out", out_defs)
     defs.extend(out_defs)
-    closure = pre + "|_, %s: %s| %s" % ("i" if fields else "_", tin, _ok(_expr(h.value, sig, mn + "Out")))
+    closure = pre + "|%s, %s: %s| %s" % (cv, "i" if fields else "_", tin, _ok(_expr(h.value, sig, mn + "Out")))
     return defs, (tin, tout), closure, notes

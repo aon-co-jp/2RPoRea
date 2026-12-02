@@ -76,3 +76,26 @@ def test_express_201_uses_action_status(tmp_path):
     s = render([("express", "POST", "/mk", "s.js"), ("express", "GET", "/mv", "s.js")], src_root=str(tmp_path))
     assert ".action_status(&" in s and "Ok((201, " in s
     assert "status 302 cannot be set" in s and s.count(".action_status(&") == 1
+
+
+def test_express_redirect_and_headers(tmp_path):
+    from torporea.express_body import handler_results
+    (tmp_path / "s.js").write_text(
+        "app.get('/old', (req, res) => res.redirect('/new'));\n"
+        "app.get('/moved', (req, res) => res.redirect(301, '/to'));\n"
+        "app.get('/h', (req, res) => { res.set('X-Trace', 't1'); res.status(201).json({ ok: true }); });\n"
+        "app.get('/c', (req, res) => res.set({ 'X-A': 'a' }).status(302).redirect('/z'));\n"
+        "app.get('/bad', (req, res) => res.set('Content-Length', '1').json({ a: 1 }));\n"
+        "app.get('/badloc', (req, res) => res.redirect(`/u/${req.params.id}`));\n"
+        "app.get('/odd', (req, res) => res.redirect(200, '/x'));\n", encoding="utf-8")
+    r = handler_results(str(tmp_path))
+    assert r[("GET", "/old")].redirect == "/new" and r[("GET", "/old")].status == 302
+    assert r[("GET", "/moved")].status == 301
+    assert r[("GET", "/h")].headers == [("X-Trace", "t1")] and r[("GET", "/h")].status == 201
+    assert r[("GET", "/c")].redirect == "/z" and r[("GET", "/c")].headers == [("X-A", "a")]
+    assert all(k not in r for k in [("GET", "/bad"), ("GET", "/badloc"), ("GET", "/odd")])
+    s = render([("express", "GET", "/old", "s.js"), ("express", "GET", "/h", "s.js"), ("express", "GET", "/c", "s.js"),
+                ("express", "GET", "/bad", "s.js")], src_root=str(tmp_path))
+    assert 'ActionReply::redirect(302, "/new")' in s
+    assert '.action_reply(&' in s and 'ActionReply::status(201, ' in s and '.header("X-Trace", "t1")' in s
+    assert s.count(".action_reply(&") == 3 and "TODO: port GET /bad" in s

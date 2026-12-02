@@ -401,7 +401,7 @@ def nest_results(t: str) -> dict:
         out[(m.upper(), full)] = Handler(status, None, redirect=url)
     for m, path, code, args, expr in _NEST_RET.findall(t):
         refs = {}
-        for kind, key, var in re.findall(r"@(Param|Query)\(\s*['\"](\w+)['\"]\s*\)\s*(\w+)", args):
+        for kind, key, var in re.findall(r"@(Param|Query|Body)\(\s*['\"](\w+)['\"]\s*\)\s*(\w+)", args):
             refs[var] = '"@@%s:%s"' % ("params" if kind == "Param" else "query", key)
         if args.strip() and len(refs) != len([a for a in args.split(",") if a.strip()]):
             continue  # other parameter kinds (@Body, @Req, ...) are not supported

@@ -62,3 +62,16 @@ export class U {
     assert "TODO: port GET /u/:id" not in out and "@@" not in out, out
     assert "TODO: port GET /u/name/:n" not in out, out
     assert "TODO: port GET /u/bad/:id" in out
+
+
+def test_nest_body_field(tmp_path):
+    src = """@Controller('b')
+export class B {
+  @Post('hello')
+  hello(@Body('name') name: string) { return { name }; }
+}
+"""
+    (tmp_path / "b.controller.ts").write_text(src, encoding="utf-8")
+    routes = inventory(str(tmp_path))["routes"]
+    out = render(routes, "t", src_root=str(tmp_path))
+    assert "TODO: port POST /b/hello" not in out and "@@" not in out, out

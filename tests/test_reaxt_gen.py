@@ -67,3 +67,12 @@ def test_express_literal_handlers(tmp_path):
     assert 'Ok("pong".to_string())' in s and "TODO: port POST /calc" in s
     assert "wire_struct!(GetInfoOut { name: String, n: Vec<i64>, ok: bool })" in s
     assert "struct GetUByIdIn { id: String, l: Option<String> }" in s and "Denied::new(404" in s
+
+
+def test_express_201_uses_action_status(tmp_path):
+    (tmp_path / "s.js").write_text(
+        "app.post('/mk', (req, res) => res.status(201).json({ ok: true }));\n"
+        "app.get('/mv', (req, res) => res.status(302).send('x'));\n", encoding="utf-8")
+    s = render([("express", "POST", "/mk", "s.js"), ("express", "GET", "/mv", "s.js")], src_root=str(tmp_path))
+    assert ".action_status(&" in s and "Ok((201, " in s
+    assert "status 302 cannot be set" in s and s.count(".action_status(&") == 1

@@ -75,3 +75,19 @@ export class B {
     routes = inventory(str(tmp_path))["routes"]
     out = render(routes, "t", src_root=str(tmp_path))
     assert "TODO: port POST /b/hello" not in out and "@@" not in out, out
+
+
+def test_nest_body_dto_fields(tmp_path):
+    src = """@Controller('d')
+export class D {
+  @Post('add')
+  add(@Body() dto: AddDto) { return { sum: dto.a, who: dto.name }; }
+  @Post('echo')
+  echo(@Body() dto: AddDto) { return dto; }
+}
+"""
+    (tmp_path / "d.controller.ts").write_text(src, encoding="utf-8")
+    routes = inventory(str(tmp_path))["routes"]
+    out = render(routes, "t", src_root=str(tmp_path))
+    assert "TODO: port POST /d/add" not in out and "@@" not in out, out
+    assert "TODO: port POST /d/echo" in out

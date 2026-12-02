@@ -24,7 +24,9 @@ class Handler:
     value: object        # parsed literal (refs to req.params/req.query are "@@params:x" / "@@query:x" strings)
     is_send: bool = False
     redirect: str = ""   # res.redirect target (a string literal); value is None then
-    headers: list = field(default_factory=list)   # [(name, value)] literal response headers
+    headers: list = field(default_factory=list)   # [(name, value)] literal response headers (Set-Cookie may repeat)
+    content_type: str = ""   # res.type(..) kind from the allow list (json/html/text/xml/css/js/csv)
+    redirect_parts: list = field(default_factory=list)   # dynamic redirect [("lit", s) | ("param", name)]; redirect == "" then
 
 
 def _balanced(text: str, i: int, open_c: str, close_c: str):
@@ -126,28 +128,160 @@ def _header_pairs(args: list):
     return pairs
 
 
+_TYPES = {"json": "json", "application/json": "json", "html": "html", "text/html": "html", "text": "text", "txt": "text",
+          "text/plain": "text", "xml": "xml", "application/xml": "xml", "text/xml": "xml", "css": "css", "text/css": "css",
+          "js": "js", "javascript": "js", "text/javascript": "js", "csv": "csv", "text/csv": "csv"}
+_TOKEN = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+")
+_SAMESITE = {"strict": "Strict", "lax": "Lax", "none": "None"}
+_UNRESERVED = re.compile(r"[A-Za-z0-9\-_.!~*'()]")
+
+
+def _cookie_header(args: list):
+    """Set-Cookie value from res.cookie(name, value[, {httpOnly, secure, sameSite, maxAge, path, domain}]); None if unsafe."""
+    if len(args) not in (2, 3):
+        return None
+    name, val = _js_literal(args[0]), _js_literal(args[1])
+    if not isinstance(name, str) or not _TOKEN.fullmatch(name) or not isinstance(val, str):
+        return None
+    opts = _js_literal(args[2]) if len(args) == 3 else {}
+    if not isinstance(opts, dict) or set(opts) - {"httpOnly", "secure", "sameSite", "maxAge", "path", "domain"}:
+        return None
+    enc = "".join(c if _UNRESERVED.fullmatch(c) else "".join("%%%02X" % b for b in c.encode()) for c in val)
+    out = ["%s=%s" % (name, enc)]
+    d = opts.get("domain")
+    if d is not None:
+        if not isinstance(d, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", d):
+            return None
+        out.append("Domain=" + d)
+    pth = opts.get("path", "/")
+    if not isinstance(pth, str) or not re.fullmatch(r"/[\x21-\x7e]*", pth) or ";" in pth:
+        return None
+    out.append("Path=" + pth)
+    ma = opts.get("maxAge")
+    if ma is not None:
+        if isinstance(ma, bool) or not isinstance(ma, (int, float)):
+            return None
+        out.append("Max-Age=%d" % int(ma // 1000))
+    for k, attr in (("httpOnly", "HttpOnly"), ("secure", "Secure")):
+        v = opts.get(k)
+        if v is not None and not isinstance(v, bool):
+            return None
+        if v:
+            out.append(attr)
+    ss = opts.get("sameSite")
+    if ss is True:
+        ss = "strict"
+    if ss is not None and ss is not False:
+        if not isinstance(ss, str) or ss.lower() not in _SAMESITE:
+            return None
+        out.append("SameSite=" + _SAMESITE[ss.lower()])
+    return "; ".join(out)
+
+
+def _split_plus(a: str):
+    out, depth, q, cur, i = [], 0, None, [], 0
+    while i < len(a):
+        c = a[i]
+        if q:
+            cur.append(c)
+            if c == "\\" and i + 1 < len(a):
+                i += 1; cur.append(a[i])
+            elif c == q:
+                q = None
+        elif c in "'\"":
+            q = c; cur.append(c)
+        elif c in "([{":
+            depth += 1; cur.append(c)
+        elif c in ")]}":
+            depth -= 1; cur.append(c)
+        elif c == "+" and depth == 0:
+            out.append("".join(cur)); cur = []
+        else:
+            cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return out
+
+
+def _redirect_url(arg: str, req: str):
+    """Redirect target: a string literal -> str; a template / concatenation with req.params.x -> parts list; else None."""
+    lit = _js_literal(arg)
+    if isinstance(lit, str):
+        return lit
+    a = arg.strip()
+    if not req:
+        return None
+    ref = r"%s\s*\.\s*params\s*\.\s*(\w+)" % re.escape(req)
+    parts = []
+    if len(a) >= 2 and a[0] == "`" and a[-1] == "`":
+        body, i = a[1:-1], 0
+        if "`" in body or "\\" in body:
+            return None
+        for m in re.finditer(r"\$\{\s*%s\s*\}" % ref, body):
+            parts += [("lit", body[i:m.start()]), ("param", m.group(1))]
+            i = m.end()
+        parts.append(("lit", body[i:]))
+        if any(k == "lit" and "${" in x for k, x in parts):
+            return None
+    else:
+        for piece in _split_plus(a):
+            p = piece.strip()
+            m = re.fullmatch(ref, p)
+            if m:
+                parts.append(("param", m.group(1)))
+                continue
+            v = _js_literal(p)
+            if not isinstance(v, str):
+                return None
+            parts.append(("lit", v))
+    parts = [(k, x) for k, x in parts if not (k == "lit" and x == "")]
+    # stay on this site: start with a literal "/" (not "//"); no CR/LF/NUL in literals; at least one param
+    if not parts or parts[0][0] != "lit" or not parts[0][1].startswith("/") or parts[0][1].startswith("//"):
+        return None
+    if any(k == "lit" and re.search(r"[\r\n\x00]", x) for k, x in parts) or not any(k == "param" for k, _ in parts):
+        return None
+    return parts
+
+
 def _body_result(body: str, req: str, res: str):
     b = body.strip().rstrip(";").strip()
-    headers, status = [], None
-    # leading statements: res.set(..); res.status(N);
+    st = {"status": None, "ctype": ""}
+    headers = []
+    mods = "status|set|header|setHeader|cookie|type|contentType"
+
+    def modifier(name: str, args: list) -> bool:
+        if name == "status":
+            if len(args) != 1 or not re.fullmatch(r"\s*\d{3}\s*", args[0]):
+                return False
+            st["status"] = int(args[0])
+        elif name == "cookie":
+            c = _cookie_header(args)
+            if c is None:
+                return False
+            headers.append(("Set-Cookie", c))
+        elif name in ("type", "contentType"):
+            t = _js_literal(args[0]) if len(args) == 1 else None
+            if not isinstance(t, str) or t.lower().split(";")[0].strip() not in _TYPES:
+                return False
+            st["ctype"] = _TYPES[t.lower().split(";")[0].strip()]
+        else:
+            hp = _header_pairs(args)
+            if hp is None:
+                return False
+            headers.extend(hp)
+        return True
+
+    # leading statements: res.set(..); res.status(N); res.cookie(..); res.type(..);
     while True:
-        m = re.match(r"%s\s*\.\s*(set|header|setHeader|status)\(" % re.escape(res), b)
+        m = re.match(r"%s\s*\.\s*(%s)\(" % (re.escape(res), mods), b)
         if not m:
             break
         end = _balanced(b, m.end() - 1, "(", ")")
         rest = b[end:].lstrip() if end else ""
         if end is None or not rest.startswith(";"):
             break
-        args = _split_args(b[m.end():end - 1])
-        if m.group(1) == "status":
-            if len(args) != 1 or not re.fullmatch(r"\s*\d{3}\s*", args[0]):
-                return None
-            status = int(args[0])
-        else:
-            hp = _header_pairs(args)
-            if hp is None:
-                return None
-            headers += hp
+        if not modifier(m.group(1), _split_args(b[m.end():end - 1])):
+            return None
         b = rest[1:].strip()
     b = re.sub(r"^return\s+", "", b)
     m = re.match(r"%s\b" % re.escape(res), b)
@@ -155,7 +289,7 @@ def _body_result(body: str, req: str, res: str):
         return None
     pos = m.end()
     while True:
-        m = re.compile(r"\s*\.\s*(status|set|header|setHeader|json|send|redirect)\(").match(b, pos)
+        m = re.compile(r"\s*\.\s*(%s|json|send|redirect)\(" % mods).match(b, pos)
         if not m:
             return None
         end = _balanced(b, m.end() - 1, "(", ")")
@@ -163,30 +297,28 @@ def _body_result(body: str, req: str, res: str):
             return None
         name, args = m.group(1), _split_args(b[m.end():end - 1])
         pos = end
-        if name in ("status", "set", "header", "setHeader"):
-            if name == "status":
-                if len(args) != 1 or not re.fullmatch(r"\s*\d{3}\s*", args[0]):
-                    return None
-                status = int(args[0])
-            else:
-                hp = _header_pairs(args)
-                if hp is None:
-                    return None
-                headers += hp
+        if name in mods.split("|"):
+            if not modifier(name, args):
+                return None
             continue
         if b[pos:].strip():
             return None
         break
+    status = st["status"]
     if name == "redirect":
         if len(args) == 2:
             if not re.fullmatch(r"\s*\d{3}\s*", args[0]):
                 return None
-            status, url = int(args[0]), _js_literal(args[1])
+            status, url = int(args[0]), _redirect_url(args[1], req)
         elif len(args) == 1:
-            status, url = status or 302, _js_literal(args[0])
+            status, url = status or 302, _redirect_url(args[0], req)
         else:
             return None
-        if status not in _REDIRECT or not isinstance(url, str) or not url or re.search(r"[\r\n\x00]", url):
+        if status not in _REDIRECT or not url:
+            return None
+        if isinstance(url, list):
+            return Handler(status, None, False, "", headers, "", url)
+        if re.search(r"[\r\n\x00]", url):
             return None
         return Handler(status, None, False, url, headers)
     arg = ",".join(args)
@@ -197,7 +329,7 @@ def _body_result(body: str, req: str, res: str):
         return None
     if name == "send" and not isinstance(v, str):
         return None
-    return Handler(status or 200, v, name == "send", "", headers)
+    return Handler(status or 200, v, name == "send", "", headers, st["ctype"])
 
 
 def handler_results(root: str) -> dict:

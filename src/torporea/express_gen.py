@@ -5,6 +5,7 @@ The JSON literal becomes `reaxt_actions::wire_struct!` structs (bool/i64/f64/Str
 query values are `Option<String>`). `res.status(4xx/5xx)` becomes `Err(Denied::new(N, msg))`.
 A 2xx status other than 200 (e.g. 201) is emitted with `action_status` (needs Reaxt with `method_status`).
 `res.redirect(..)` and literal response headers (`res.set(..)`) are emitted with `action_reply` (needs Reaxt with `method_reply`);
+`res.redirect(`/u/${req.params.id}`)` (or `'/u/' + req.params.id`) is emitted with the values percent-encoded and the target forced to start with a literal `/`; `res.cookie(..)` and `res.type(..)` are emitted too;
 a bare 3xx status without redirect() has no Location, so it is noted and answered with 200, not hidden.
 Shapes that cannot be typed (null, empty or mixed arrays, odd keys) return None so the caller falls
 back to the plain String literal.
@@ -127,7 +128,7 @@ def _message(h) -> str:
 
 
 def _hdrs(h) -> str:
-    return "".join('.header(%s, %s)' % (json.dumps(k), json.dumps(v, ensure_ascii=False)) for k, v in h.headers)
+    return ('.content_type(%s)' % json.dumps(h.content_type) if h.content_type and not h.redirect and not h.redirect_parts else "") + "".join('.header(%s, %s)' % (json.dumps(k), json.dumps(v, ensure_ascii=False)) for k, v in h.headers)
 
 
 def emit(mn: str, const: str, path: str, h):
@@ -136,6 +137,21 @@ def emit(mn: str, const: str, path: str, h):
     if h.redirect and h.value is None:
         return [], ("()", "String"), '@reply |_, _: ()| Ok(reaxt_actions::ActionReply::redirect(%d, %s)%s)' % (
             h.status, json.dumps(h.redirect, ensure_ascii=False), _hdrs(h)), []
+    if h.redirect_parts:
+        names = []
+        for k, x in h.redirect_parts:
+            if k == "param" and x not in names:
+                names.append(x)
+        in_path = re.findall(r":(\w+)", path)
+        if any(n not in in_path or not _IDENT.match(n) or n in _KW for n in names) or any(not _IDENT.match(n) or n in _KW for n in in_path):
+            return None  # param not in the route path: not expressible
+        iname = mn + "In"
+        decl = ", ".join("%s: String" % n for n in in_path)
+        fmt = "".join("{}" if k == "param" else x.replace("{", "{{").replace("}", "}}") for k, x in h.redirect_parts)
+        argl = "".join(", reaxt::backend::encode_uri_component(&i.%s)" % x for k, x in h.redirect_parts if k == "param")
+        d = "    #[derive(Debug)]\n    struct %s { %s }\n    reaxt_actions::wire_struct!(%s { %s });" % (iname, decl, iname, decl)
+        return [d], (iname, "String"), '@reply |_, i: %s| Ok(reaxt_actions::ActionReply::redirect(%d, format!(%s%s))%s)' % (
+            iname, h.status, json.dumps(fmt, ensure_ascii=False), argl, _hdrs(h)), []
     _collect_refs(h.value, refs)
     path_params = re.findall(r":(\w+)", path)
     bad = [n for n in path_params if not _IDENT.match(n) or n in _KW]
@@ -165,7 +181,7 @@ def emit(mn: str, const: str, path: str, h):
     ok2xx = 200 < status < 300
     if 300 <= status < 400:
         notes.append("status %d cannot be set by a Reaxt action (it answers 200)" % status)
-    reply = bool(h.headers)
+    reply = bool(h.headers or h.content_type)
     pre = "@reply " if reply else ("@status " if ok2xx else "")
 
     def _ok(body):

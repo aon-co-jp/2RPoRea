@@ -55,10 +55,15 @@ def test_express_literal_handlers(tmp_path):
         "app.get('/ping', (req, res) => res.send('pong'));\n"
         "app.get('/info', (req, res) => { return res.json({ name: 'x', n: [1, 2], ok: true }); });\n"
         "app.post('/calc', (req, res) => { const a = 1; res.json({a}); });\n"
-        "app.get('/dyn', (req, res) => res.json({t: Date.now()}));\n", encoding="utf-8")
+        "app.get('/dyn', (req, res) => res.json({t: Date.now()}));\n"
+        "app.get('/u/:id', (req, res) => res.status(404).json({ id: req.params.id, q: req.query.l }));\n", encoding="utf-8")
     r = handler_results(str(tmp_path))
-    assert r[("GET", "/ping")] == "pong"
-    assert r[("GET", "/info")] == '{"name":"x","n":[1,2],"ok":true}'
+    assert r[("GET", "/ping")].value == "pong"
+    assert r[("GET", "/info")].value == {"name": "x", "n": [1, 2], "ok": True}
+    assert r[("GET", "/u/:id")].status == 404 and r[("GET", "/u/:id")].value["q"] == "@@query:l"
     assert ("POST", "/calc") not in r and ("GET", "/dyn") not in r
-    s = render([("express", "GET", "/ping", "s.js"), ("express", "POST", "/calc", "s.js")], src_root=str(tmp_path))
+    s = render([("express", "GET", "/ping", "s.js"), ("express", "POST", "/calc", "s.js"), ("express", "GET", "/info", "s.js"),
+                ("express", "GET", "/u/:id", "s.js")], src_root=str(tmp_path))
     assert 'Ok("pong".to_string())' in s and "TODO: port POST /calc" in s
+    assert "wire_struct!(GetInfoOut { name: String, n: Vec<i64>, ok: bool })" in s
+    assert "struct GetUByIdIn { id: String, l: Option<String> }" in s and "Denied::new(404" in s

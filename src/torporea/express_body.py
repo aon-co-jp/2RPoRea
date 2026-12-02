@@ -6,13 +6,21 @@ Only a handler whose whole body is one `res.json(<JSON literal>)` / `res.send('<
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 import os
 import re
 
 from .detect import _read, _walk
 
 _ROUTE = re.compile(r"\b(?:app|router)\.(get|post|put|patch|delete)\(\s*['\"`]([^'\"`]+)['\"`]\s*,\s*"
-                    r"(?:async\s*)?(?:\(\s*\w*\s*,\s*(\w+)\s*(?:,\s*\w+\s*)?\)|(\w+))\s*=>\s*(\{?)", re.S)
+                    r"(?:async\s*)?(?:\(\s*(\w*)\s*,\s*(\w+)\s*(?:,\s*\w+\s*)?\)|(\w+))\s*=>\s*(\{?)", re.S)
+
+
+@dataclass
+class Handler:
+    status: int          # status written with res.status(N); 200 when absent
+    value: object        # parsed literal (refs to req.params/req.query are "@@params:x" / "@@query:x" strings)
+    is_send: bool = False
 
 
 def _balanced(text: str, i: int, open_c: str, close_c: str):
@@ -65,36 +73,39 @@ def _js_literal(src: str):
         return None
 
 
-def _body_result(body: str, res: str):
+def _body_result(body: str, req: str, res: str):
     b = body.strip().rstrip(";").strip()
     b = re.sub(r"^return\s+", "", b)
-    m = re.match(r"%s\s*\.\s*(?:status\(\s*200\s*\)\s*\.\s*)?(json|send)\(" % re.escape(res), b)
+    m = re.match(r"%s\s*\.\s*(?:status\(\s*(\d{3})\s*\)\s*\.\s*)?(json|send)\(" % re.escape(res), b)
     if not m:
         return None
     start = m.end() - 1
     end = _balanced(b, start, "(", ")")
     if end is None or b[end:].strip():
         return None
-    v = _js_literal(b[start + 1:end - 1])
+    arg = b[start + 1:end - 1]
+    if req:
+        arg = re.sub(r"\b%s\s*\.\s*(params|query)\s*\.\s*(\w+)" % re.escape(req), r'"@@\1:\2"', arg)
+    v = _js_literal(arg)
     if v is None:
         return None
-    if m.group(1) == "send" and isinstance(v, str):
-        return v
-    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+    if m.group(2) == "send" and not isinstance(v, str):
+        return None
+    return Handler(int(m.group(1) or 200), v, m.group(2) == "send")
 
 
 def handler_results(root: str) -> dict:
-    """{(METHOD, path): result-string} for the Express routes whose handler is a trivial literal response."""
+    """{(METHOD, path): Handler} for the Express routes whose handler is a trivial literal response."""
     found = {}
     for p in _walk(root):
         if os.path.splitext(p)[1].lower() not in (".js", ".ts", ".mjs", ".cjs"):
             continue
         t = _read(p)
         for m in _ROUTE.finditer(t):
-            res = m.group(3) or m.group(4)
-            if not res or (m.group(4) and m.group(4) != "res"):
+            req, res = (m.group(3), m.group(4)) if m.group(4) else ("", m.group(5))
+            if not res or (m.group(5) and m.group(5) != "res"):
                 continue
-            if m.group(5) == "{":
+            if m.group(6) == "{":
                 end = _balanced(t, m.end() - 1, "{", "}")
                 body = t[m.end():end - 1] if end else None
             else:
@@ -102,7 +113,7 @@ def handler_results(root: str) -> dict:
                 body = t[m.end():end - 1] if end else None
             if body is None:
                 continue
-            r = _body_result(body, res)
+            r = _body_result(body, req, res)
             if r is not None:
                 pth = m.group(2)
                 found[(m.group(1).upper(), pth)] = r

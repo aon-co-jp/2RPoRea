@@ -5,7 +5,7 @@ The JSON literal becomes `reaxt_actions::wire_struct!` structs (bool/i64/f64/Str
 query values are `Option<String>`). `res.status(4xx/5xx)` becomes `Err(Denied::new(N, msg))`.
 A 2xx status other than 200 (e.g. 201) is emitted with `action_status` (needs Reaxt with `method_status`).
 `res.redirect(..)` and literal response headers (`res.set(..)`) are emitted with `action_reply` (needs Reaxt with `method_reply`);
-`res.redirect(`/u/${req.params.id}`)` (or `'/u/' + req.params.id`) is emitted with the values percent-encoded and the target forced to start with a literal `/`; `res.cookie(..)` and `res.type(..)` are emitted too;
+`res.redirect(`/u/${req.params.id}`)` (or `'/u/' + req.params.id`) is emitted with the values percent-encoded and the target forced to start with a literal `/`; `res.cookie(..)`, `res.clearCookie(name, {path, domain})` and `res.type(..)` are emitted too, and `req.query.x` is allowed in such redirects (value `Option<String>`, empty when absent);
 a bare 3xx status without redirect() has no Location, so it is noted and answered with 200, not hidden.
 Shapes that cannot be typed (null, empty or mixed arrays, odd keys) return None so the caller falls
 back to the plain String literal.
@@ -138,17 +138,21 @@ def emit(mn: str, const: str, path: str, h):
         return [], ("()", "String"), '@reply |_, _: ()| Ok(reaxt_actions::ActionReply::redirect(%d, %s)%s)' % (
             h.status, json.dumps(h.redirect, ensure_ascii=False), _hdrs(h)), []
     if h.redirect_parts:
-        names = []
+        names, qnames = [], []
         for k, x in h.redirect_parts:
             if k == "param" and x not in names:
                 names.append(x)
+            if k == "query" and x not in qnames:
+                qnames.append(x)
         in_path = re.findall(r":(\w+)", path)
-        if any(n not in in_path or not _IDENT.match(n) or n in _KW for n in names) or any(not _IDENT.match(n) or n in _KW for n in in_path):
-            return None  # param not in the route path: not expressible
+        if any(n not in in_path or not _IDENT.match(n) or n in _KW for n in names) or any(not _IDENT.match(n) or n in _KW for n in in_path + qnames) or set(qnames) & set(in_path):
+            return None  # param not in the route path / name clash: not expressible
         iname = mn + "In"
-        decl = ", ".join("%s: String" % n for n in in_path)
-        fmt = "".join("{}" if k == "param" else x.replace("{", "{{").replace("}", "}}") for k, x in h.redirect_parts)
-        argl = "".join(", reaxt::backend::encode_uri_component(&i.%s)" % x for k, x in h.redirect_parts if k == "param")
+        decl = ", ".join(["%s: String" % n for n in in_path] + ["%s: Option<String>" % n for n in qnames])
+        fmt = "".join("{}" if k in ("param", "query") else x.replace("{", "{{").replace("}", "}}") for k, x in h.redirect_parts)
+        argl = "".join(", reaxt::backend::encode_uri_component(&i.%s)" % x if k == "param" else
+                       ", reaxt::backend::encode_uri_component(i.%s.as_deref().unwrap_or(\"\"))" % x
+                       for k, x in h.redirect_parts if k in ("param", "query"))
         d = "    #[derive(Debug)]\n    struct %s { %s }\n    reaxt_actions::wire_struct!(%s { %s });" % (iname, decl, iname, decl)
         return [d], (iname, "String"), '@reply |_, i: %s| Ok(reaxt_actions::ActionReply::redirect(%d, format!(%s%s))%s)' % (
             iname, h.status, json.dumps(fmt, ensure_ascii=False), argl, _hdrs(h)), []

@@ -1,0 +1,177 @@
+"""Turn a literal Express handler (see express_body.Handler) into typed Reaxt Rust code.
+
+The JSON literal becomes `reaxt_actions::wire_struct!` structs (bool/i64/f64/String/Vec/nested structs),
+`req.params.x` / `req.query.x` become fields of a typed input struct (path params are always inputs;
+query values are `Option<String>`). `res.status(4xx/5xx)` becomes `Err(Denied::new(N, msg))`.
+A 2xx status other than 200 cannot be expressed (Reaxt answers 200); it is noted, not hidden.
+Shapes that cannot be typed (null, empty or mixed arrays, odd keys) return None so the caller falls
+back to the plain String literal.
+"""
+from __future__ import annotations
+
+import json
+import re
+
+_KW = set("as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref "
+          "return self Self static struct super trait true type unsafe use where while async await dyn abstract become "
+          "box do final macro override priv typeof unsized virtual yield try".split())
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+class _Unsupported(Exception):
+    pass
+
+
+def _ref(v):
+    if isinstance(v, str) and v.startswith("@@"):
+        kind, _, name = v[2:].partition(":")
+        if kind in ("params", "query") and _IDENT.match(name) and name not in _KW:
+            return kind, name
+    return None
+
+
+def _sig(v):
+    if isinstance(v, bool):
+        return "bool"
+    if isinstance(v, int):
+        return "i64"
+    if isinstance(v, float):
+        return "f64"
+    if isinstance(v, str):
+        r = _ref(v)
+        if r:
+            return "OS" if r[0] == "query" else "S"
+        return "S"
+    if isinstance(v, list):
+        if not v:
+            raise _Unsupported("empty array")
+        sigs = [_sig(x) for x in v]
+        if any(s != sigs[0] for s in sigs):
+            raise _Unsupported("mixed array")
+        return ("L", sigs[0])
+    if isinstance(v, dict):
+        if not v:
+            raise _Unsupported("empty object")
+        for k in v:
+            if not _IDENT.match(k) or k in _KW:
+                raise _Unsupported("key " + k)
+        return ("D", tuple((k, _sig(x)) for k, x in v.items()))
+    raise _Unsupported("null")
+
+
+def _cap(k: str) -> str:
+    return k[:1].upper() + k[1:]
+
+
+def _type(sig, name: str, defs: list) -> str:
+    if sig == "bool":
+        return "bool"
+    if sig == "i64":
+        return "i64"
+    if sig == "f64":
+        return "f64"
+    if sig == "S":
+        return "String"
+    if sig == "OS":
+        return "Option<String>"
+    if sig[0] == "L":
+        return "Vec<%s>" % _type(sig[1], name + "Item", defs)
+    fields = [(k, _type(s, name + _cap(k), defs)) for k, s in sig[1]]
+    defs.append("    #[derive(Debug)]\n    #[allow(non_snake_case, dead_code)]\n    struct %s { %s }\n    reaxt_actions::wire_struct!(%s { %s });"
+                % (name, ", ".join("%s: %s" % f for f in fields), name, ", ".join("%s: %s" % f for f in fields)))
+    return name
+
+
+def _expr(v, sig, name: str) -> str:
+    if sig == "bool":
+        return "true" if v else "false"
+    if sig == "i64":
+        return "%di64" % v
+    if sig == "f64":
+        t = repr(float(v))
+        return (t if ("." in t or "e" in t) else t + ".0") + "f64"
+    if sig in ("S", "OS"):
+        r = _ref(v)
+        if r:
+            return ("i.%s.clone()" % r[1])
+        return "%s.to_string()" % json.dumps(v, ensure_ascii=False)
+    if sig[0] == "L":
+        return "vec![%s]" % ", ".join(_expr(x, sig[1], name + "Item") for x in v)
+    return "%s { %s }" % (name, ", ".join("%s: %s" % (k, _expr(v[k], s, name + _cap(k))) for k, s in sig[1]))
+
+
+def _collect_refs(v, out: list):
+    if isinstance(v, str):
+        r = _ref(v)
+        if r:
+            out.append(r)
+    elif isinstance(v, list):
+        for x in v:
+            _collect_refs(x, out)
+    elif isinstance(v, dict):
+        for x in v.values():
+            _collect_refs(x, out)
+
+
+def _message(h) -> str:
+    v = h.value
+    if isinstance(v, dict):
+        for k in ("error", "message", "msg"):
+            if isinstance(v.get(k), str):
+                return v[k]
+    if isinstance(v, str):
+        return v
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def emit(mn: str, const: str, path: str, h):
+    """(defs, const_decl_types, closure_source, notes) for a literal handler, or None when it needs the String fallback."""
+    refs = []
+    _collect_refs(h.value, refs)
+    path_params = re.findall(r":(\w+)", path)
+    bad = [n for n in path_params if not _IDENT.match(n) or n in _KW]
+    if bad:
+        return None
+    fields = [(n, "String") for n in path_params]
+    for kind, name in refs:
+        if kind == "query" and name not in dict(fields):
+            fields.append((name, "Option<String>"))
+        elif kind == "params" and name not in dict(fields):
+            return None  # param not in the route path: not expressible
+    defs, notes = [], []
+    if fields:
+        iname = mn + "In"
+        decl = ", ".join("%s: %s" % f for f in fields)
+        defs.append("    #[derive(Debug)]\n    struct %s { %s }\n    reaxt_actions::wire_struct!(%s { %s });" % (iname, decl, iname, decl))
+        tin, arg = iname, "i"
+    else:
+        tin, arg = "()", "_"
+    status = h.status
+    if status >= 400:
+        msg = _message(h).replace("\\", "\\\\").replace('"', '\\"')
+        closure = '|_, %s: %s| Err(reaxt::backend::Denied::new(%d, "%s"))' % ("_i" if fields else "_", tin, status, msg)
+        return defs, (tin, "String"), closure, notes
+    if 200 < status < 400:
+        notes.append("status %d cannot be set by a Reaxt action (it answers 200)" % status)
+    if h.is_send:
+        tout = "String"
+        if _ref(h.value):
+            body = _expr(h.value, "S", mn) if _ref(h.value)[0] == "params" else None
+            if body is None:
+                return None
+        else:
+            body = "%s.to_string()" % json.dumps(h.value, ensure_ascii=False)
+        closure = "|_, %s: %s| Ok(%s)" % ("i" if fields else "_", tin, body)
+        return defs, (tin, tout), closure, notes
+    try:
+        sig = _sig(h.value)
+    except _Unsupported:
+        return None
+    if isinstance(sig, tuple) and sig[0] == "L":
+        # a top-level array: wrap nothing, Vec<T> is a valid Wire type
+        pass
+    out_defs: list = []
+    tout = _type(sig, mn + "Out", out_defs)
+    defs.extend(out_defs)
+    closure = "|_, %s: %s| Ok(%s)" % ("i" if fields else "_", tin, _expr(h.value, sig, mn + "Out"))
+    return defs, (tin, tout), closure, notes

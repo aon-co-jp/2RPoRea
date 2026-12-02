@@ -136,6 +136,14 @@ _SAMESITE = {"strict": "Strict", "lax": "Lax", "none": "None"}
 _UNRESERVED = re.compile(r"[A-Za-z0-9\-_.!~*'()]")
 
 
+class SignedCookie(str):
+    """A `res.cookie(.., {signed:true})` Set-Cookie header. The signature needs the secret at run time, so the
+    generated code builds the value (`s:<v>.<HMAC-SHA256 base64>`, cookie-parser format); str value is a placeholder."""
+    name: str
+    raw: str
+    attrs: str
+
+
 def _cookie_header(args: list):
     """Set-Cookie value from res.cookie(name, value[, {httpOnly, secure, sameSite, maxAge, path, domain}]); None if unsafe."""
     if len(args) not in (2, 3):
@@ -144,7 +152,10 @@ def _cookie_header(args: list):
     if not isinstance(name, str) or not _TOKEN.fullmatch(name) or not isinstance(val, str):
         return None
     opts = _js_literal(args[2]) if len(args) == 3 else {}
-    if not isinstance(opts, dict) or set(opts) - {"httpOnly", "secure", "sameSite", "maxAge", "path", "domain"}:
+    if not isinstance(opts, dict) or set(opts) - {"httpOnly", "secure", "sameSite", "maxAge", "path", "domain", "signed"}:
+        return None
+    signed = opts.get("signed")
+    if signed is not None and not isinstance(signed, bool):
         return None
     enc = "".join(c if _UNRESERVED.fullmatch(c) else "".join("%%%02X" % b for b in c.encode()) for c in val)
     out = ["%s=%s" % (name, enc)]
@@ -175,6 +186,10 @@ def _cookie_header(args: list):
         if not isinstance(ss, str) or ss.lower() not in _SAMESITE:
             return None
         out.append("SameSite=" + _SAMESITE[ss.lower()])
+    if signed:
+        sc = SignedCookie("%s=<signed>; %s" % (name, "; ".join(out[1:])))
+        sc.name, sc.raw, sc.attrs = name, val, "".join("; " + a for a in out[1:])
+        return sc
     return "; ".join(out)
 
 
@@ -352,7 +367,8 @@ def _body_result(body: str, req: str, res: str):
         return Handler(status, None, False, url, headers)
     arg = ",".join(args)
     if req:
-        arg = re.sub(r"\b%s\s*\.\s*(params|query)\s*\.\s*(\w+)" % re.escape(req), r'"@@\1:\2"', arg)
+        arg = re.sub(r"\b%s\s*\.\s*(params|query|signedCookies)\s*\.\s*(\w+)" % re.escape(req),
+                     lambda m: '"@@%s:%s"' % ("signed" if m.group(1) == "signedCookies" else m.group(1), m.group(2)), arg)
     v = _js_literal(arg)
     if v is None:
         return None

@@ -3,7 +3,7 @@
 The JSON literal becomes `reaxt_actions::wire_struct!` structs (bool/i64/f64/String/Vec/nested structs),
 `req.params.x` / `req.query.x` become fields of a typed input struct (path params are always inputs;
 query values are `Option<String>`). `res.status(4xx/5xx)` becomes `Err(Denied::new(N, msg))`.
-A 2xx status other than 200 cannot be expressed (Reaxt answers 200); it is noted, not hidden.
+A 2xx status other than 200 (e.g. 201) is emitted with `action_status` (needs Reaxt with `method_status`); 3xx cannot be expressed (Reaxt answers 200) and is noted, not hidden.
 Shapes that cannot be typed (null, empty or mixed arrays, odd keys) return None so the caller falls
 back to the plain String literal.
 """
@@ -151,8 +151,14 @@ def emit(mn: str, const: str, path: str, h):
         msg = _message(h).replace("\\", "\\\\").replace('"', '\\"')
         closure = '|_, %s: %s| Err(reaxt::backend::Denied::new(%d, "%s"))' % ("_i" if fields else "_", tin, status, msg)
         return defs, (tin, "String"), closure, notes
-    if 200 < status < 400:
+    ok2xx = 200 < status < 300
+    if 300 <= status < 400:
         notes.append("status %d cannot be set by a Reaxt action (it answers 200)" % status)
+    pre = "@status " if ok2xx else ""
+
+    def _ok(body):
+        return "Ok((%d, %s))" % (status, body) if ok2xx else "Ok(%s)" % body
+
     if h.is_send:
         tout = "String"
         if _ref(h.value):
@@ -161,7 +167,7 @@ def emit(mn: str, const: str, path: str, h):
                 return None
         else:
             body = "%s.to_string()" % json.dumps(h.value, ensure_ascii=False)
-        closure = "|_, %s: %s| Ok(%s)" % ("i" if fields else "_", tin, body)
+        closure = pre + "|_, %s: %s| %s" % ("i" if fields else "_", tin, _ok(body))
         return defs, (tin, tout), closure, notes
     try:
         sig = _sig(h.value)
@@ -173,5 +179,5 @@ def emit(mn: str, const: str, path: str, h):
     out_defs: list = []
     tout = _type(sig, mn + "Out", out_defs)
     defs.extend(out_defs)
-    closure = "|_, %s: %s| Ok(%s)" % ("i" if fields else "_", tin, _expr(h.value, sig, mn + "Out"))
+    closure = pre + "|_, %s: %s| %s" % ("i" if fields else "_", tin, _ok(_expr(h.value, sig, mn + "Out")))
     return defs, (tin, tout), closure, notes

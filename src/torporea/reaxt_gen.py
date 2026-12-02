@@ -96,7 +96,10 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
             edefs, (tin, tout), closure, enotes = em
             defs.extend(edefs)
             note = "; ".join(enotes)
-            regs.append(f'                .action(&{c}, {closure})  // ported: literal response of {m} {path}' + (f" ({note})" if note else ""))
+            act = "action"
+            if closure.startswith("@status "):
+                act, closure = "action_status", closure[len("@status "):]
+            regs.append(f'                .{act}(&{c}, {closure})  // ported: literal response of {m} {path}' + (f" ({note})" if note else ""))
         elif fw == "express" and (m, path) in literal and literal[(m, path)].status < 400 and "@@" not in json.dumps(literal[(m, path)].value):
             h = literal[(m, path)]
             lit = h.value if h.is_send else json.dumps(h.value, ensure_ascii=False, separators=(",", ":"))

@@ -26,7 +26,7 @@ class Handler:
     redirect: str = ""   # res.redirect target (a string literal); value is None then
     headers: list = field(default_factory=list)   # [(name, value)] literal response headers (Set-Cookie may repeat)
     content_type: str = ""   # res.type(..) kind from the allow list (json/html/text/xml/css/js/csv)
-    redirect_parts: list = field(default_factory=list)   # dynamic redirect [("lit", s) | ("param", name)]; redirect == "" then
+    redirect_parts: list = field(default_factory=list)   # dynamic redirect [("lit", s) | ("param", name) | ("query", name)]; redirect == "" then
 
 
 def _balanced(text: str, i: int, open_c: str, close_c: str):
@@ -178,6 +178,30 @@ def _cookie_header(args: list):
     return "; ".join(out)
 
 
+def _clear_cookie_header(args: list):
+    """Set-Cookie value for res.clearCookie(name[, {path, domain}]) (expired at the epoch, like Express); None if unsafe."""
+    if len(args) not in (1, 2):
+        return None
+    name = _js_literal(args[0])
+    if not isinstance(name, str) or not _TOKEN.fullmatch(name):
+        return None
+    opts = _js_literal(args[1]) if len(args) == 2 else {}
+    if not isinstance(opts, dict) or set(opts) - {"path", "domain"}:
+        return None
+    out = ["%s=" % name]
+    d = opts.get("domain")
+    if d is not None:
+        if not isinstance(d, str) or not re.fullmatch(r"[A-Za-z0-9.-]+", d):
+            return None
+        out.append("Domain=" + d)
+    pth = opts.get("path", "/")
+    if not isinstance(pth, str) or not re.fullmatch(r"/[!-~]*", pth) or ";" in pth:
+        return None
+    out.append("Path=" + pth)
+    out.append("Expires=Thu, 01 Jan 1970 00:00:00 GMT")
+    return "; ".join(out)
+
+
 def _split_plus(a: str):
     out, depth, q, cur, i = [], 0, None, [], 0
     while i < len(a):
@@ -211,14 +235,14 @@ def _redirect_url(arg: str, req: str):
     a = arg.strip()
     if not req:
         return None
-    ref = r"%s\s*\.\s*params\s*\.\s*(\w+)" % re.escape(req)
+    ref = r"%s\s*\.\s*(params|query)\s*\.\s*(\w+)" % re.escape(req)
     parts = []
     if len(a) >= 2 and a[0] == "`" and a[-1] == "`":
         body, i = a[1:-1], 0
         if "`" in body or "\\" in body:
             return None
         for m in re.finditer(r"\$\{\s*%s\s*\}" % ref, body):
-            parts += [("lit", body[i:m.start()]), ("param", m.group(1))]
+            parts += [("lit", body[i:m.start()]), ("param" if m.group(1) == "params" else "query", m.group(2))]
             i = m.end()
         parts.append(("lit", body[i:]))
         if any(k == "lit" and "${" in x for k, x in parts):
@@ -228,7 +252,7 @@ def _redirect_url(arg: str, req: str):
             p = piece.strip()
             m = re.fullmatch(ref, p)
             if m:
-                parts.append(("param", m.group(1)))
+                parts.append(("param" if m.group(1) == "params" else "query", m.group(2)))
                 continue
             v = _js_literal(p)
             if not isinstance(v, str):
@@ -238,7 +262,7 @@ def _redirect_url(arg: str, req: str):
     # stay on this site: start with a literal "/" (not "//"); no CR/LF/NUL in literals; at least one param
     if not parts or parts[0][0] != "lit" or not parts[0][1].startswith("/") or parts[0][1].startswith("//"):
         return None
-    if any(k == "lit" and re.search(r"[\r\n\x00]", x) for k, x in parts) or not any(k == "param" for k, _ in parts):
+    if any(k == "lit" and re.search(r"[\r\n\x00]", x) for k, x in parts) or not any(k in ("param", "query") for k, _ in parts):
         return None
     return parts
 
@@ -247,7 +271,7 @@ def _body_result(body: str, req: str, res: str):
     b = body.strip().rstrip(";").strip()
     st = {"status": None, "ctype": ""}
     headers = []
-    mods = "status|set|header|setHeader|cookie|type|contentType"
+    mods = "status|set|header|setHeader|cookie|clearCookie|type|contentType"
 
     def modifier(name: str, args: list) -> bool:
         if name == "status":
@@ -256,6 +280,11 @@ def _body_result(body: str, req: str, res: str):
             st["status"] = int(args[0])
         elif name == "cookie":
             c = _cookie_header(args)
+            if c is None:
+                return False
+            headers.append(("Set-Cookie", c))
+        elif name == "clearCookie":
+            c = _clear_cookie_header(args)
             if c is None:
                 return False
             headers.append(("Set-Cookie", c))

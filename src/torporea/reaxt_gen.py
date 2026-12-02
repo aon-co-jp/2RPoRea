@@ -145,7 +145,7 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
         tin, tout = "()", "String"
         msg = f"TODO: port {m} {path} from {f} ({fw})".replace('"', "'")
         em = None
-        if fw == "express" and (m, path) in literal:
+        if fw in ("express", "nest") and (m, path) in literal:
             from .express_gen import emit
             em = emit(mn, c, path, literal[(m, path)])
         if em:

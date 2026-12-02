@@ -377,6 +377,27 @@ def _body_result(body: str, req: str, res: str):
     return Handler(status or 200, v, name == "send", "", headers, st["ctype"])
 
 
+_NEST_CTRL = re.compile(r"@Controller\(\s*['\"`]?([^'\"`)]*)['\"`]?\s*\)")
+_NEST_METHOD = re.compile(r"@(Get|Post|Put|Patch|Delete)\(\s*['\"`]?([^'\"`)]*)['\"`]?\s*\)\s*"
+                          r"@Redirect\(\s*['\"`]([^'\"`]+)['\"`]\s*(?:,\s*(\d+))?\s*\)")
+
+
+def nest_results(t: str) -> dict:
+    """{(METHOD, path): Handler} for Nest `@Get('x') @Redirect('url', 301)` methods (static redirect only)."""
+    out = {}
+    c = _NEST_CTRL.search(t)
+    if c is None:
+        return out
+    base = "/" + c.group(1).strip("/")
+    for m, path, url, st in _NEST_METHOD.findall(t):
+        status = int(st) if st else 302
+        if status not in _REDIRECT:
+            continue
+        full = (base.rstrip("/") + "/" + path.strip("/")).rstrip("/") or "/"
+        out[(m.upper(), full)] = Handler(status, None, redirect=url)
+    return out
+
+
 def handler_results(root: str) -> dict:
     """{(METHOD, path): Handler} for the Express routes whose handler is a trivial literal response."""
     found = {}
@@ -384,6 +405,7 @@ def handler_results(root: str) -> dict:
         if os.path.splitext(p)[1].lower() not in (".js", ".ts", ".mjs", ".cjs"):
             continue
         t = _read(p)
+        found.update(nest_results(t))
         for m in _ROUTE.finditer(t):
             req, res = (m.group(3), m.group(4)) if m.group(4) else ("", m.group(5))
             if not res or (m.group(5) and m.group(5) != "res"):

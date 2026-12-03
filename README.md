@@ -280,3 +280,17 @@ pip install .                      # 開発中 / under development
 **日本語**: `2rporea convert` は、見つけた REST 経路(Express・Nest・Laravel)を1つずつ RPC(`POST /app.Api/<名前>`)に対応づけた `CONNECT_PLAN.md` と `api.proto` を出力します。版の区切り(`v1` など)は名前に入れません。`protoc` 3.21 で構文を確認、`pytest` は129件成功。**未了**: これは設計図で、サーバーやクライアントのコードは書き換えません。生成される PHP・Perl のサーバーは元の URL のままです。クエリ・本文・応答の項目は手で足す必要があります。
 
 **English**: `2rporea convert` now writes `CONNECT_PLAN.md` and `api.proto`, mapping each REST route found (Express, Nest, Laravel) to one RPC (`POST /app.Api/<Name>`). Version segments such as `v1` are left out of names. Syntax checked with `protoc` 3.21; 129 `pytest` pass. **Open**: this is a design aid; no server or client code is rewritten, and generated PHP/Perl servers still keep the original URLs. Query, body and response fields must be added by hand.
+
+## 2026-12-03 2RPoRea の Reaxt 出力を実行して修正 / Ran and fixed 2RPoRea's Reaxt output
+
+**日本語**
+- 直した点: (1) 生成する `Cargo.toml` の Reaxt の場所が出力フォルダー内を指していた。既定を `../../Reaxt`(`reaxt-server` から見た相対)にし、`--reaxt-path` を追加。(2) 呼び出し名の版 `app.v1.Routes` を `app.Routes` に変更(Versionless)。(3) 画面部品の取り出しでファイル全体を読み、別の部品を表示していた。指定の部品だけを読むようにした。(4) 生成コードの先頭の説明を実態に合わせた。
+- 確認(WSL): Express 2経路+React 1画面の小さな例を変換してビルド。画面200、呼び出しは200と201、`x-reaxt` ヘッダーなしは403。試験130件成功。
+- 未了: React Router の `<Routes>` は移植しない。画面の `data-todo` に元ファイル名が HTML に出る。波括弧の警告が1件。Nest・Laravel の出力の実行は未確認。
+
+**English**
+- Fixed: (1) the generated `Cargo.toml` pointed Reaxt inside the output folder; the default is now `../../Reaxt` (relative to `reaxt-server`) with a new `--reaxt-path`. (2) Versioned call names `app.v1.Routes` are now `app.Routes`. (3) The component lookup read the whole file and rendered another component; it now reads only the named one. (4) The header comment of generated code now matches reality.
+- Verified on WSL: a small example (two Express routes, one React page) converts and builds; the page returns 200, calls return 200 and 201, calls without the `x-reaxt` header get 403. 130 tests pass.
+- Open: React Router `<Routes>` is not ported; the page's `data-todo` attribute exposes the source file name in HTML; one unused-braces warning; Nest and Laravel outputs not run.
+
+**再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の Nest・Laravel の出力の実行確認と、画面の `data-todo` に元ファイル名が出る点を直してください。 / Continuing: read the end of `F:\runo\PORTING.md`, then run 2RPoRea's Nest and Laravel outputs and stop the source file name leaking through `data-todo`.

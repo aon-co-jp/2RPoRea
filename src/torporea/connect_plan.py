@@ -22,7 +22,7 @@ def rpcs(routes) -> list:
     for meth, path, src in routes:
         params = [next(g for g in m.groups() if g) for m in _PARAM.finditer(path)]
         # Versionless: a /v1/ segment never reaches the RPC name
-        base = _camel(re.sub(r"(?<![^/])vd+(?=/|$)", "", _PARAM.sub("", path))) or "Root"
+        base = _camel(re.sub(r"(?<![^/])v\d+(?=/|$)", "", _PARAM.sub("", path))) or "Root"
         name = _VERB.get(meth, _camel(meth.lower())) + base
         if params:
             name += "By" + "".join(_camel(p) for p in params)

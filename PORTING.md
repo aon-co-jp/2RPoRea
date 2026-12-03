@@ -967,3 +967,9 @@
 ## 2026-12-02 Nest の `@Body('key')` / Nest `@Body('key')`
 **日本語**: `@Post('hello') hello(@Body('name') name: string) { return { name }; }` を変換(本文の1つのキーを、省略可能な文字列の入力欄として扱う)。pytest 125 件成功。**実測**: 生成物を WSL でビルド・起動し、`BHello` に `{"name":"kai"}` → 201 `{"name":"kai"}`。**未対応**: 本文全体の `@Body() dto`、文字列以外の型(DTO クラス)。
 **English**: Converts `@Post('hello') hello(@Body('name') name: string) { return { name }; }` (one body key becomes an optional string input field). 125 pytest tests pass. **Measured**: built and run in WSL: `BHello` with `{"name":"kai"}` returns 201 `{"name":"kai"}`. **Unsupported**: the whole-body `@Body() dto` and non-string types (DTO classes).
+
+## 2026-12-03 CI の追加と対応範囲 / CI added and conversion coverage
+
+**日本語**: push のたびに `pytest` を実行する CI を追加(手元で126件成功)。依存ライブラリはありません。**変換できる範囲**: Python は 2Poem、Java は Java_to、COBOL は COBOL_to に任せて RPoem 向けに変換。PHP(Laravel)・Perl(Mojolicious/Dancer)は経路を作り、文字列をそのまま返す処理だけ訳して他は501。画面側は静的な JSX だけを Reaxt へ移し、状態・副作用・データ取得は移しません。それ以外の言語は MIGRATION.md に TODO として出します。どの言語とフレームワークの組み合わせでも変換できる状態ではありません。
+
+**English**: Added CI running `pytest` on every push (126 pass locally). No runtime dependencies. **Coverage**: Python goes to 2Poem, Java to Java_to, COBOL to COBOL_to, all targeting RPoem. PHP (Laravel) and Perl (Mojolicious/Dancer) get routes; only literal responses are translated, others return 501. On the frontend only static JSX moves to Reaxt (no state, effects or data fetching). Other languages are listed as TODO in MIGRATION.md. Arbitrary language/framework combinations are not supported yet.

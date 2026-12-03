@@ -259,3 +259,17 @@
 - Open: React Router `<Routes>` is not ported; the page's `data-todo` attribute exposes the source file name in HTML; one unused-braces warning; Nest and Laravel outputs not run.
 
 **再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の Nest・Laravel の出力の実行確認と、画面の `data-todo` に元ファイル名が出る点を直してください。 / Continuing: read the end of `F:\runo\PORTING.md`, then run 2RPoRea's Nest and Laravel outputs and stop the source file name leaking through `data-todo`.
+
+## 2026-12-03 2RPoRea: 元ファイル名の非表示と Nest・Laravel の実行確認 / Source names hidden; Nest and Laravel outputs run
+
+**日本語**
+- 画面の HTML に元ファイル名と移植メモが出ていたので、生成する Rust のコメントに移した。HTML には経路名だけを出す。試験131件成功。
+- 確認(WSL): Nest の小さな例(GET と POST)は 200・201、壊れた JSON は 400。Laravel の小さな例は訳せた経路が 200、訳せない経路が 501、無い経路が 404。
+- 未了: Laravel の出力は使わない補助関数も含み、長くて読みにくい。React Router の `<Routes>` は移植しない。`--rpoem-path` と `--reaxt-path` で基準が違う。
+
+**English**
+- The served HTML exposed source file names and porting notes; they now live in Rust comments and the HTML only names the route. 131 tests pass.
+- Verified on WSL: a small Nest example (GET and POST) returns 200 and 201, broken JSON 400. A small Laravel example returns 200 for the translated route, 501 for the untranslated one and 404 for unknown paths.
+- Open: Laravel output includes unused helpers, so it is long and hard to read; React Router `<Routes>` is not ported; `--rpoem-path` and `--reaxt-path` are resolved from different bases.
+
+**再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の Laravel 出力から使わない補助関数を省く修正を進めてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then drop unused helpers from 2RPoRea's Laravel output.

@@ -196,6 +196,9 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
                 if notes:
                     msg += " | not ported: " + "; ".join(notes).replace('"', "'")
         pg.extend(fetched)
+        # file names and notes stay in the Rust source; the served HTML only names the route
+        pg.append("        // " + " ".join(msg.split()))
+        msg = f"TODO: port page {route}".replace('"', "'")
         if body:
             pg.append(f'        .page("{page_file(route)}", reaxt::RenderMode::SsrHydrate, |_| reaxt::react::VNode::element("main").attr("data-todo", "{msg}").child({body}).build())')
             continue

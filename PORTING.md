@@ -973,3 +973,9 @@
 **日本語**: push のたびに `pytest` を実行する CI を追加(手元で126件成功)。依存ライブラリはありません。**変換できる範囲**: Python は 2Poem、Java は Java_to、COBOL は COBOL_to に任せて RPoem 向けに変換。PHP(Laravel)・Perl(Mojolicious/Dancer)は経路を作り、文字列をそのまま返す処理だけ訳して他は501。画面側は静的な JSX だけを Reaxt へ移し、状態・副作用・データ取得は移しません。それ以外の言語は MIGRATION.md に TODO として出します。どの言語とフレームワークの組み合わせでも変換できる状態ではありません。
 
 **English**: Added CI running `pytest` on every push (126 pass locally). No runtime dependencies. **Coverage**: Python goes to 2Poem, Java to Java_to, COBOL to COBOL_to, all targeting RPoem. PHP (Laravel) and Perl (Mojolicious/Dancer) get routes; only literal responses are translated, others return 501. On the frontend only static JSX moves to Reaxt (no state, effects or data fetching). Other languages are listed as TODO in MIGRATION.md. Arbitrary language/framework combinations are not supported yet.
+
+## 2026-12-03 REST 全廃の移行計画の出力 / REST-to-Connect migration plan output
+
+**日本語**: `2rporea convert` は、見つけた REST 経路(Express・Nest・Laravel)を1つずつ RPC(`POST /app.Api/<名前>`)に対応づけた `CONNECT_PLAN.md` と `api.proto` を出力します。版の区切り(`v1` など)は名前に入れません。`protoc` 3.21 で構文を確認、`pytest` は129件成功。**未了**: これは設計図で、サーバーやクライアントのコードは書き換えません。生成される PHP・Perl のサーバーは元の URL のままです。クエリ・本文・応答の項目は手で足す必要があります。
+
+**English**: `2rporea convert` now writes `CONNECT_PLAN.md` and `api.proto`, mapping each REST route found (Express, Nest, Laravel) to one RPC (`POST /app.Api/<Name>`). Version segments such as `v1` are left out of names. Syntax checked with `protoc` 3.21; 129 `pytest` pass. **Open**: this is a design aid; no server or client code is rewritten, and generated PHP/Perl servers still keep the original URLs. Query, body and response fields must be added by hand.

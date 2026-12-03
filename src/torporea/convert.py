@@ -132,6 +132,15 @@ def run(src: str, out: str, rpoem_path: str = "../RPoem", dry_run: bool = False,
         from .node_opt import write as node_write
         node_write(out, inv["routes"])
     write_migration(out, steps, results)
+    if not dry_run:
+        from .connect_plan import write as connect_write
+        found = [(m, p, f) for _, m, p, f in inv["routes"]]
+        if any(s.tool == "php" for s in steps):
+            from .php import routes as php_routes
+            found += [(r[0], r[1], r[4]) for r in php_routes(src)]
+        n = connect_write(out, found)
+        if n:
+            print("connect   plan      %d REST routes -> CONNECT_PLAN.md, api.proto" % n)
     for s in steps:
         print("%-8s %-9s %s" % (s.framework, s.tool, s.note or s.out))
     bad = [k for k, v in results.items() if not k.startswith("_") and v != 0]

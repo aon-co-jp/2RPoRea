@@ -547,6 +547,13 @@ def translate(body: str, params: list):
                         return None
                     args.append((mm.group(1), ("param", mm.group(2)) if mm.group(2) else ("lit", mm.group(3))))
             return ("routeredir", _unquote(rr.group(1)), args)
+        rw = re.fullmatch(r"(return\s+redirect\(\s*(?:'[^'\\]*'|\"[^\"\\$]*\")\s*\))\s*->\s*(withInput\(.*\))", stmts[-1], re.S)
+        if rw:
+            to = translate(rw.group(1) + ";", params)
+            flash = translate("return back()->" + rw.group(2) + ";", params)
+            if not to or to[0] != "redirect" or not flash or flash[0] != "back":
+                return None
+            return ("goto", to[1], flash)
         rd = re.fullmatch(r"return\s+redirect\(\s*('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")\s*\)(?:\s*->\s*to\(\s*('(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")\s*\))?", stmts[-1], re.S)
         if rd:
             target = rd.group(1) if rd.group(1) else rd.group(2)
@@ -645,6 +652,8 @@ def _leaf_rs(tr) -> str:
             return "s.push_str(params.get(%s).unwrap_or(\"\"));" % _rs_str(v)
         pieces = " ".join(rp(k, v) for k, v in tr[1])
         return "{ let mut s = String::new(); %s let mut r = hyper_compat::html_response(StatusCode::FOUND, String::new()); r.headers_mut().insert(\"location\", s.parse().unwrap_or_else(|_| \"/\".parse().unwrap())); r }" % pieces
+    if tr[0] == "goto":
+        return "{ let mut r = %s; r.headers_mut().insert(\"location\", %s.parse().unwrap()); r }" % (_leaf_rs(tr[2]), _rs_str(tr[1]))
     if tr[0] == "redirect":
         return "{ let mut r = hyper_compat::html_response(StatusCode::FOUND, String::new()); r.headers_mut().insert(\"location\", %s.parse().unwrap()); r }" % _rs_str(tr[1])
     if tr[0] == "abort":
@@ -931,6 +940,8 @@ def routes(root: str) -> list:
         if not os.path.exists(p):
             continue
         t = _strip_comments(open(p, encoding="utf-8", errors="replace").read())
+        t = re.sub(r"Route::get\s*\(\s*('[^'\\]*'|\"[^\"\\$]*\")\s*,\s*(?:function\s*\(\s*\)\s*\{\s*return\s+view\(\s*('[\w.-]+')\s*\)\s*;\s*\}|fn\s*\(\s*\)\s*=>\s*view\(\s*('[\w.-]+')\s*\))\s*\)",
+                   lambda m: "Route::view(%s, %s)" % (m.group(1), m.group(2) or m.group(3)), t)
         starts = [(m.start(), (prefix + "/" + m.group(3).strip("/")).rstrip("/") or "/") for m in _ROUTE.finditer(t)]
         for nm in re.finditer(r"->\s*name\(\s*(['\"])([\w.-]+)\1\s*\)", t):
             prev = [pth for st, pth in starts if st < nm.start()]
@@ -2455,6 +2466,8 @@ def _uses_input(tr) -> bool:
         return len(tr) > 1
     if tr[0] == "backx":
         return tr[1] is not None
+    if tr[0] == "goto":
+        return True
     if tr[0] == "valid":
         return True
     if tr[0] == "backw":

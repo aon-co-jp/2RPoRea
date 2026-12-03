@@ -352,3 +352,17 @@ pip install .                      # 開発中 / under development
 - Not supported (still 501): passing route parameters, variables or function results into a view.
 
 **再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の経路引数を渡す `view()` への対応を進めてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then support route parameters passed into `view()` in 2RPoRea.
+
+## 2026-12-03 2RPoRea: 経路引数を渡す view / Route parameters passed into a view
+
+**日本語**
+- `Route::get('/p/{n}', function ($n) { return view('a', ['name' => $n]); });` を訳せるようにした。値は URL デコードしてから HTML エスケープする(`+` はそのまま)。
+- 条件: テンプレートが変数を `{{ $name }}` としてだけ使い、`@` の命令を含まないこと。それ以外は安全のため 501 のまま。
+- 確認: 試験136件成功。WSL で `<script>` がエスケープされて表示され、5経路すべて200。
+
+**English**
+- `Route::get('/p/{n}', function ($n) { return view('a', ['name' => $n]); });` is now translated; the value is percent-decoded (`+` kept) and then HTML-escaped.
+- Condition: the template uses its variables only as `{{ $name }}` and has no `@` directives; otherwise the route stays 501 for safety.
+- Verified: 136 tests pass. On WSL `<script>` is rendered escaped and all five routes return 200.
+
+**再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、変換系の未確認項目(rust-wasm 画面、RMojo、Windows 上の生成)を進めてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then work on the unverified converter items (rust-wasm page, RMojo, generation on Windows).

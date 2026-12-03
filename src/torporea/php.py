@@ -932,6 +932,37 @@ def _blade_layout(root: str, html, depth: int = 0):
     return html
 
 
+_VIEW_CALL = (r"view\(\s*('[\w.-]+')\s*(?:,\s*(\[[^\[\]$]*\])\s*)?\)"
+              r"(?:\s*->\s*with\(\s*('\w+')\s*,\s*('[^'\\$]*')\s*\))?")
+
+
+def _view_handlers(root: str, t: str) -> str:
+    """Rewrite GET handlers that only return a view with literal data (closure, arrow function or
+    controller method) into Route::view, so they share its Blade handling. Anything else is untouched."""
+    def as_view(path, m):
+        name, data, key, val = m.groups()
+        if key:
+            if data:
+                return None
+            data = "[%s => %s]" % (key, val)
+        return "Route::view(%s, %s%s)" % (path, name, ", " + data if data else "")
+
+    head = r"""Route::get\s*\(\s*('[^'\\{]*'|"[^"\\${]*")\s*,\s*"""
+
+    def closure(m):
+        v = re.fullmatch(_VIEW_CALL, (m.group(2) or m.group(3)).strip())
+        return (v and as_view(m.group(1), v)) or m.group(0)
+
+    def controller(m):
+        body = _controller_method(root, m.group(2), m.group(3))[0]
+        v = body and re.fullmatch(r"\s*return\s+" + _VIEW_CALL + r"\s*;\s*", body)
+        return (v and as_view(m.group(1), v)) or m.group(0)
+
+    t = re.sub(head + r"(?:function\s*\(\s*\)\s*\{\s*return\s+([^;{}]+);\s*\}|fn\s*\(\s*\)\s*=>\s*(view\((?:[^;])*?))\s*\)\s*(?=;)",
+               closure, t)
+    return re.sub(head + r"\[\s*(\w+)::class\s*,\s*'(\w+)'\s*\]\s*\)", controller, t)
+
+
 def routes(root: str) -> list:
     """[(METHOD, path, params, translation-or-None, source-file)]"""
     out, names = [], {}
@@ -940,8 +971,7 @@ def routes(root: str) -> list:
         if not os.path.exists(p):
             continue
         t = _strip_comments(open(p, encoding="utf-8", errors="replace").read())
-        t = re.sub(r"Route::get\s*\(\s*('[^'\\]*'|\"[^\"\\$]*\")\s*,\s*(?:function\s*\(\s*\)\s*\{\s*return\s+view\(\s*('[\w.-]+')\s*\)\s*;\s*\}|fn\s*\(\s*\)\s*=>\s*view\(\s*('[\w.-]+')\s*\))\s*\)",
-                   lambda m: "Route::view(%s, %s)" % (m.group(1), m.group(2) or m.group(3)), t)
+        t = _view_handlers(root, t)
         starts = [(m.start(), (prefix + "/" + m.group(3).strip("/")).rstrip("/") or "/") for m in _ROUTE.finditer(t)]
         for nm in re.finditer(r"->\s*name\(\s*(['\"])([\w.-]+)\1\s*\)", t):
             prev = [pth for st, pth in starts if st < nm.start()]

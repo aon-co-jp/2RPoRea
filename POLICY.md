@@ -279,3 +279,17 @@
 - Unverified: `view()` with data and `view()` inside controllers.
 
 **再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea のデータ付き `view()` とコントローラー経由の画面を確かめてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then check data-passing `view()` and controller views in 2RPoRea.
+
+## 2026-12-03 2RPoRea: データ付き view とコントローラーの view / view() with data and from controllers
+
+**日本語**
+- 固定の文字列データを渡す `view('a', ['name' => 'x'])`、`->with('name', 'y')`、`view` を返すだけのコントローラーの GET を訳せるようにした。値は HTML エスケープされる。
+- 確認: 試験135件成功。WSL でビルドし、4経路が200(`<b>` はエスケープ)。
+- 未対応(501のまま): 経路の引数や変数・関数の結果を `view` に渡すもの。
+
+**English**
+- `view('a', ['name' => 'x'])` with literal data, `->with('name', 'y')` and GET controller methods that only return a view are now translated; values are HTML-escaped.
+- Verified: 135 tests pass. Built on WSL; the four routes return 200 (`<b>` is escaped).
+- Not supported (still 501): passing route parameters, variables or function results into a view.
+
+**再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の経路引数を渡す `view()` への対応を進めてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then support route parameters passed into `view()` in 2RPoRea.

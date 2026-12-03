@@ -2464,6 +2464,30 @@ def _uses_input(tr) -> bool:
     return tr[0] == "input_all" or (tr[0] == "text" and any(k in ("query", "query_esc") for k, _ in tr[1]))
 
 
+def _prune_helpers(helpers: str, code: str) -> str:
+    """Keep only the top-level helper items reachable from `code`, so the generated file stays readable."""
+    items, cur = [], []
+    for line in helpers.split("\n"):
+        cur.append(line)
+        head = line.startswith(("const ", "static ", "fn ", "use "))
+        if line in ("}", "];") or (head and line.endswith((";", "}"))):
+            items.append("\n".join(cur).strip("\n"))
+            cur = []
+    named = []
+    for item in items:
+        m = re.search(r"^(?:pub )?(?:async )?(?:fn|const|static|struct|enum) +(\w+)", item, re.M)
+        named.append((m.group(1) if m else None, item))
+    keep, text, grew = set(), code, True
+    while grew:
+        grew = False
+        for i, (name, item) in enumerate(named):
+            if i not in keep and (name is None or re.search(r"\b%s\b" % name, text)):
+                keep.add(i)
+                text += "\n" + item
+                grew = True
+    return "".join(item + "\n\n" for i, (_, item) in enumerate(named) if i in keep)
+
+
 def render_main(rts: list, laravel: bool = True, csrf_except=()) -> str:
     fns, ats, by_path = [], [], {}
     def _web(path):
@@ -2516,7 +2540,7 @@ def render_main(rts: list, laravel: bool = True, csrf_except=()) -> str:
     return ("//! 2RPoRea が PHP(Laravel) から生成した RPoem サーバー。訳せた return だけ本体あり、他は 501。\n"
             "#![allow(unused_variables, unused_imports, dead_code)]\n"
             "use open_runo_poem_compat::{delete, get, hyper_compat, patch, post, put, Params, Request, Response, Route, Server, StatusCode, TcpListener};\n\n"
-            + _QUERY_HELPER + "/// Laravel CSRF `except` paths (validateCsrfTokens(except:) / VerifyCsrfToken::$except), full URLs left out.\nconst CSRF_EXCEPT: &[&str] = &[%s];\n\n" % ", ".join(_rs_str(x) for x in csrf_except) + "\n".join(fns) +
+            + _prune_helpers(_QUERY_HELPER + "/// Laravel CSRF `except` paths (validateCsrfTokens(except:) / VerifyCsrfToken::$except), full URLs left out.\nconst CSRF_EXCEPT: &[&str] = &[%s];\n\n" % ", ".join(_rs_str(x) for x in csrf_except), "\n".join(fns)) + "\n".join(fns) +
             "\n#[tokio::main]\nasync fn main() {\n    let port: u16 = std::env::var(\"PORT\").ok().and_then(|p| p.parse().ok()).unwrap_or(3002);\n"
             "    let app = Route::new()\n" + "\n".join(ats) + ";\n"
             "    let (addr, handle) = Server::new(TcpListener::bind(([127, 0, 0, 1], port))).run(app).await.expect(\"bind\");\n"
@@ -2541,13 +2565,16 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     rts = routes(root)
     rp = os.path.abspath(rpoem_path).replace("\\", "/")
     os.makedirs(os.path.join(out, "src"), exist_ok=True)
+    main_rs = render_main(rts, csrf_except=csrf_except(root))
+    extra = "".join('%s = "%s"\n' % (c, v) for c, v, mark in
+                    (("getrandom", "0.2", "getrandom::"), ("http-body-util", "0.1", "http_body_util::")) if mark in main_rs)
     with open(os.path.join(out, "Cargo.toml"), "w", encoding="utf-8", newline="\n") as f:
         f.write('[package]\nname = "php-ported"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\n'
                 'open-runo-poem-compat = { path = "%s/crates/open-runo-poem-compat" }\n'
                 'open-runo-poem-compat-macro = { path = "%s/crates/open-runo-poem-compat-macro" }\n'
-                'getrandom = "0.2"\nhttp-body-util = "0.1"\nserde_json = "1"\ntokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }\n' % (rp, rp))
+                '%sserde_json = "1"\ntokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }\n' % (rp, rp, extra))
     with open(os.path.join(out, "src", "main.rs"), "w", encoding="utf-8", newline="\n") as f:
-        f.write(render_main(rts, csrf_except=csrf_except(root)))
+        f.write(main_rs)
     done = sum(1 for r in rts if r[3] is not None)
     return {"routes": len(rts), "translated": done, "todo": len(rts) - done,
             "patch": sum(1 for r in rts if r[0] == "PATCH")}

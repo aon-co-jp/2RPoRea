@@ -118,3 +118,12 @@ def test_served_html_does_not_name_source_files(tmp_path):
     src = render([], "x", [("/", "src/Secret.jsx")], str(tmp_path))
     code = [line for line in src.splitlines() if not line.lstrip().startswith("//")]
     assert "Secret.jsx" in src and "Secret.jsx" not in "".join(code)
+
+
+def test_php_output_keeps_only_used_helpers():
+    from torporea.php import _prune_helpers
+
+    helpers = "/// a\nfn used() {\n    inner()\n}\n\nfn inner() {\n}\n\nfn unused() {\n}\n\nconst DEAD: u8 = 0;\n"
+    out = _prune_helpers(helpers, "used()")
+    assert "fn used" in out and "fn inner" in out
+    assert "unused" not in out and "DEAD" not in out

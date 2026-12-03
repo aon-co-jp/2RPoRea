@@ -1007,3 +1007,17 @@
 - Open: Laravel output includes unused helpers, so it is long and hard to read; React Router `<Routes>` is not ported; `--rpoem-path` and `--reaxt-path` are resolved from different bases.
 
 **再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の Laravel 出力から使わない補助関数を省く修正を進めてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then drop unused helpers from 2RPoRea's Laravel output.
+
+## 2026-12-03 2RPoRea: Laravel 出力の未使用ヘルパーを削除 / Unused helpers removed from Laravel output
+
+**日本語**
+- 生成する `main.rs` には、使うヘルパーと依存だけを入れる。小さな例で 294 行が 28 行になった。試験132件成功。
+- 確認(WSL): 単純な例はビルドでき、200。入力検証のある例もビルドでき、正しい送信は 200、CSRF 不一致は 419、検証失敗は 302 で元の画面へ戻る。
+- 未了: 試した例の中で、`@csrf` を含む Blade 画面の経路と、`validate` のあと `redirect()->withInput()` を返す経路は訳せず 501。
+
+**English**
+- The generated `main.rs` now includes only the helpers and dependencies it uses; a small example went from 294 to 28 lines. 132 tests pass.
+- Verified on WSL: the simple example builds and returns 200. A validating example builds; a valid post returns 200, a CSRF mismatch 419, a failed validation 302 back to the referrer.
+- Open: in the samples tried, a Blade view route containing `@csrf` and a route returning `redirect()->withInput()` after `validate` were not translated (501).
+
+**再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の Laravel で訳せなかった Blade 画面と redirect の経路を調べてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then investigate the untranslated Blade view and redirect routes in 2RPoRea's Laravel conversion.

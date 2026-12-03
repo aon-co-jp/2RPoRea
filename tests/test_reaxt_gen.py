@@ -43,8 +43,8 @@ def test_fetch_detection_maps_to_action(tmp_path):
         'return (<div><p>hi</p></div>); }', encoding="utf-8")
     s = render([("express", "GET", "/users/:id", "s.js"), ("express", "POST", "/cats", "c.js")],
                pages=[("/p", "P.jsx")], src_root=str(tmp_path))
-    assert "GET /api/users/7 -> Reaxt action app.v1.Routes/GetUsersById" in s
-    assert "// page /p: POST /api/cats maps to action app.v1.Routes/Cats" in s
+    assert "GET /api/users/7 -> Reaxt action app.Routes/GetUsersById" in s
+    assert "// page /p: POST /api/cats maps to action app.Routes/Cats" in s
     assert "GET /nope: no matching route in inventory" in s
     assert "data-todo" in s
 
@@ -100,3 +100,13 @@ def test_express_redirect_and_headers(tmp_path):
     assert 'ActionReply::redirect(302, "/new")' in s
     assert '.action_reply(&' in s and 'ActionReply::status(201, ' in s and '.header("X-Trace", "t1")' in s
     assert s.count(".action_reply(&") == 3 and "TODO: port GET /bad" in s
+
+
+def test_component_lookup_returns_only_that_component(tmp_path):
+    from torporea.reaxt_gen import _component_text
+
+    (tmp_path / "App.jsx").write_text(
+        "function Home() { return <h1>Home</h1>; }\nexport default function App() { return <Routes />; }\n"
+    )
+    text = _component_text(str(tmp_path), "App.jsx#Home")
+    assert "Home" in text and "Routes" not in text

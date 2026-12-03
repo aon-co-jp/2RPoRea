@@ -681,6 +681,9 @@ def _leaf_rs(tr) -> str:
             return "s.push_str(%s);" % _rs_str(v)
         if k == "query":
             return "s.push_str(&input.get(%s).map(|v| match v { serde_json::Value::String(t) => t.clone(), o => o.to_string() }).unwrap_or_else(|| %s.to_string()));" % (_rs_str(v[0]), _rs_str(v[1]))
+        if k == "param_esc":
+            # a route parameter shown by {{ }}: percent-decoded ('+' stays '+' in a path), then HTML-escaped
+            return "s.push_str(&form_decode(&params.get(%s).unwrap_or(\"\").replace('+', \"%%2B\")).replace('&', \"&amp;\").replace('<', \"&lt;\").replace('>', \"&gt;\").replace('\"', \"&quot;\").replace('\\'', \"&#039;\"));" % _rs_str(v)
         if k == "query_esc":
             return "s.push_str(&input.get(%s).map(|v| match v { serde_json::Value::String(t) => t.clone(), o => o.to_string() }).unwrap_or_else(|| %s.to_string()).replace('&', \"&amp;\").replace('<', \"&lt;\").replace('>', \"&gt;\").replace('\"', \"&quot;\").replace('\\'', \"&#039;\"));" % (_rs_str(v[0]), _rs_str(v[1]))
         return "s.push_str(params.get(%s).unwrap_or(\"\"));" % _rs_str(v)
@@ -961,6 +964,42 @@ def _view_handlers(root: str, t: str) -> str:
     t = re.sub(head + r"(?:function\s*\(\s*\)\s*\{\s*return\s+([^;{}]+);\s*\}|fn\s*\(\s*\)\s*=>\s*(view\((?:[^;])*?))\s*\)\s*(?=;)",
                closure, t)
     return re.sub(head + r"\[\s*(\w+)::class\s*,\s*'(\w+)'\s*\]\s*\)", controller, t)
+
+
+def _param_views(root: str, rel: str, prefix: str) -> dict:
+    """{path: translation} for `function ($id) { return view('v', ['k' => $id]); }` where the template
+    uses its variables only as `{{ $k }}` and has no directives; anything richer stays a TODO."""
+    p = os.path.join(root, rel)
+    if not os.path.exists(p):
+        return {}
+    t = _strip_comments(open(p, encoding="utf-8", errors="replace").read())
+    pat = (r"""Route::get\s*\(\s*(['"])([^'"]*)\1\s*,\s*(?:function\s*\(([^)]*)\)\s*\{\s*return\s+|fn\s*\(([^)]*)\)\s*=>\s*)"""
+           r"""view\(\s*'([\w.-]+)'\s*,\s*\[([^\[\]]*)\]\s*\)\s*;?\s*\}?\s*\)\s*;""")
+    found = {}
+    for m in re.finditer(pat, t):
+        args = re.findall(r"\$(\w+)", m.group(3) or m.group(4) or "")
+        names = re.findall(r"\{(\w+)\}", m.group(2))
+        data = {}
+        for item in [x for x in m.group(6).split(",") if x.strip()]:
+            kv = re.fullmatch(r"\s*'(\w+)'\s*=>\s*\$(\w+)\s*", item)
+            if not kv or kv.group(2) not in args or args.index(kv.group(2)) >= len(names):
+                data = None
+                break
+            data[kv.group(1)] = names[args.index(kv.group(2))]
+        vf = os.path.join(root, "resources", "views", *m.group(5).split(".")) + ".blade.php"
+        if not data or not os.path.exists(vf):
+            continue
+        html = re.sub(r"\{\{--.*?--\}\}", "", open(vf, encoding="utf-8").read(), flags=re.S)
+        pieces = re.split(r"\{\{\s*\$(\w+)\s*\}\}", html)
+        lits, used = pieces[0::2], pieces[1::2]
+        if any(c in x for x in lits for c in ("{{", "{!!", "@", "<?")) or any(u not in data for u in used):
+            continue
+        parts = [("lit", lits[0])]
+        for var, lit in zip(used, lits[1:]):
+            parts += [("param_esc", data[var]), ("lit", lit)]
+        path = (prefix + "/" + m.group(2).strip("/")).rstrip("/") or "/"
+        found[re.sub(r"\{(\w+)\}", r":\1", path)] = ("text", parts)
+    return found
 
 
 def routes(root: str) -> list:
@@ -2157,6 +2196,7 @@ def routes(root: str) -> list:
             tr = ("redirect", m.group(5)) if code == 302 else ("status", code, ("redirect", m.group(5)))
             for mm in ("GET", "POST", "PUT", "DELETE"):
                 out.append((mm, full, [], tr, rel))
+        param_views = _param_views(root, rel, prefix)
         for m in _ROUTE.finditer(t):
             meth, path = m.group(1).upper(), m.group(3)
             full = (prefix + "/" + path.strip("/")).rstrip("/") or "/"
@@ -2171,6 +2211,8 @@ def routes(root: str) -> list:
                 body, cf = _controller_method(root, *h)
                 src = cf or rel
             tr = translate(body, params) if body is not None else None
+            if tr is None and meth == "GET":
+                tr = param_views.get(full)
             for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
                 out.append((mm, full, params, tr, src))
     return [(a, b, c, _resolve_names(tr, names), e) for a, b, c, tr, e in out]

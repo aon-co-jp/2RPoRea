@@ -43,3 +43,19 @@ Route::get('/dyn', function () { return view('a', ['name' => time()]); });
     for path, word in (("/e", "x"), ("/w", "y"), ("/c", "ctl")):
         assert "<h1>%s</h1>" % word in got[path]
     assert got["/dyn"] == "None"
+
+
+def test_view_with_route_parameter(tmp_path):
+    (tmp_path / "routes").mkdir()
+    (tmp_path / "resources" / "views").mkdir(parents=True)
+    (tmp_path / "resources" / "views" / "a.blade.php").write_text("<h1>{{ $name }}</h1>", encoding="utf-8")
+    (tmp_path / "resources" / "views" / "raw.blade.php").write_text("<h1>{!! $name !!}</h1>", encoding="utf-8")
+    (tmp_path / "routes" / "web.php").write_text("""<?php
+Route::get('/p/{n}', function ($n) { return view('a', ['name' => $n]); });
+Route::get('/r/{n}', function ($n) { return view('raw', ['name' => $n]); });
+""", encoding="utf-8")
+    got = {r[1]: r[3] for r in php.routes(str(tmp_path))}
+    assert ("param_esc", "n") in got["/p/:n"][1]
+    assert got["/r/:n"] is None
+    code = php.render_main(php.routes(str(tmp_path)))
+    assert "fn form_decode" in code and "&lt;" in code

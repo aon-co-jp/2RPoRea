@@ -83,6 +83,9 @@ def scan(root: str) -> list:
                     add("backend", fw, "java", p)
         elif ext in COBOL_EXT:
             add("backend", "cobol", "cobol", p)
+        elif name == "composer.json":
+            if '"laravel/framework"' in _read(p):
+                add("backend", "laravel", "php", p)
         elif ext == ".php":
             if re.search(r"Illuminate\\|use\s+Laravel", _read(p)):
                 add("backend", "laravel", "php", p)

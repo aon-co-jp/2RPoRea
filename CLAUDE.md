@@ -287,3 +287,19 @@
 - Open: in the samples tried, a Blade view route containing `@csrf` and a route returning `redirect()->withInput()` after `validate` were not translated (501).
 
 **再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea の Laravel で訳せなかった Blade 画面と redirect の経路を調べてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then investigate the untranslated Blade view and redirect routes in 2RPoRea's Laravel conversion.
+
+## 2026-12-03 2RPoRea: 訳せなかった Laravel の経路に対応 / Previously untranslated Laravel routes
+
+**日本語**
+- `return redirect('/path')->withInput();` と、画面を返すだけのクロージャ(`return view('name');`、`fn () => view('name')`)を訳せるようにした。直前の記録の「訳せず501」の2件はこれで解消(試した見本の範囲)。
+- `composer.json` に `laravel/framework` があれば Laravel と判定する(`routes/web.php` に `use Illuminate` が無い小さな例は、以前は「認識できない」だった)。
+- 確認: 試験134件成功。WSL で画面の経路は200、`withInput` の経路は302・location・入力を保持する Cookie。
+- 未確認: データを渡す `view()`、コントローラー内の `view()`。
+
+**English**
+- `return redirect('/path')->withInput();` and view-only closures (`return view('name');`, `fn () => view('name')`) are now translated, resolving the two 501 cases in the previous note (for the samples tried).
+- A project is detected as Laravel when `composer.json` lists `laravel/framework` (small samples without `use Illuminate` were previously not recognised).
+- Verified: 134 tests pass. On WSL the view route returns 200 and the `withInput` route returns 302 with the location and an old-input cookie.
+- Unverified: `view()` with data and `view()` inside controllers.
+
+**再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、2RPoRea のデータ付き `view()` とコントローラー経由の画面を確かめてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then check data-passing `view()` and controller views in 2RPoRea.

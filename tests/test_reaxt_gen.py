@@ -110,3 +110,11 @@ def test_component_lookup_returns_only_that_component(tmp_path):
     )
     text = _component_text(str(tmp_path), "App.jsx#Home")
     assert "Home" in text and "Routes" not in text
+
+
+def test_served_html_does_not_name_source_files(tmp_path):
+    from torporea.reaxt_gen import render
+
+    src = render([], "x", [("/", "src/Secret.jsx")], str(tmp_path))
+    code = [line for line in src.splitlines() if not line.lstrip().startswith("//")]
+    assert "Secret.jsx" in src and "Secret.jsx" not in "".join(code)

@@ -21,7 +21,7 @@ def test_python_and_react(tmp_path):
 
 def test_java_cobol_php_nest(tmp_path):
     mk(tmp_path, {"A.java": "import org.springframework.web.bind.annotation.*;", "p.cbl": "IDENTIFICATION DIVISION.",
-                  "r.php": "<?php use Illuminate\Support\Facades\Route;",
+                  "r.php": r"<?php use Illuminate\Support\Facades\Route;",
                   "api/package.json": json.dumps({"dependencies": {"@nestjs/core": "11"}, "devDependencies": {"typescript": "5"}})})
     assert {("backend", "spring"), ("backend", "cobol"), ("backend", "laravel"), ("backend", "nest")} <= pairs(tmp_path)
 

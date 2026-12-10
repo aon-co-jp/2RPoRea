@@ -128,8 +128,9 @@ class _Gen:
             return "String", self.string(v[1])
         if k == "int":
             return "i64", self.int_(v[1])
-        if k == "jqopt":
-            raise _No("JSON value of unknown type")  # Perl: only echoed
+        if k == "jqopt":  # Mojolicious $c->req->json->{k} echoed into JSON: any JSON type, passed through
+            e = self.j(v[1])
+            return "Option<%s>" % self.jtype[self._field(v[1])], "%s.clone()" % e
         if k == "bval" and v[1] == "json":
             e = self.j(v[2])
             return "Option<%s>" % self.jtype[v[2]], "%s.clone()" % e
@@ -230,6 +231,8 @@ def _json_types(node, out):
 
 
 def _leaves(node):
+    if node[0] == "dguard":
+        return _leaves(node[1])  # Connect input is always valid JSON
     if node[0] == "jguard":
         return _leaves(node[2])  # a Connect input is always JSON, so the 415/500 check never fires
     if node[0] == "if":
@@ -307,6 +310,8 @@ def emit_tree(mn, path, node, ints, none_text):
         def walk(n):
             if n[0] == "jguard":
                 return walk(n[2])
+            if n[0] == "dguard":
+                return walk(n[1])
             if n[0] == "if":
                 return "if %s { %s } else { %s }" % (g.cond(n[1]), walk(n[2]), walk(n[3]))
             return leaf(n)

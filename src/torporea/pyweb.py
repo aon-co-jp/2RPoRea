@@ -296,7 +296,10 @@ class _Fn:
                 code = _HTTP_EXC[name]
                 return ("abort", _REASON.get(code, "Error"), code, [])
             if name and re.fullmatch(r"[A-Z]\w*", name):
-                return ("raise", name)
+                a = last.exc.args if isinstance(last.exc, ast.Call) else []
+                msg = a[0].value if len(a) == 1 and isinstance(a[0], ast.Constant) and isinstance(a[0].value, str) else \
+                    ("" if not a and not (isinstance(last.exc, ast.Call) and last.exc.keywords) else None)
+                return ("raise", name, msg)  # msg None: str(e) is not known
             raise _No("raise")
         if isinstance(last, ast.Expr) and isinstance(last.value, ast.Call):
             return self.abort(last.value)
@@ -480,6 +483,40 @@ def _hook_tree(fn, fw):
     return fx.body(list(fn.body))
 
 
+def _bind_exc(h, node):
+    """The handler's body with its exception argument's known attributes replaced by constants:
+    abort(N, msg) -> e.code N, e.description msg, e.name reason, str(e) "N Reason: msg";
+    raise X('m') -> str(e) 'm'. Any other use of the argument stays a name the translator rejects (501)."""
+    import copy
+    body = copy.deepcopy(list(h.body))
+    if not h.args.args:
+        return body
+    arg = h.args.args[0].arg
+    if node[0] == "abort":
+        code, msg = node[2], node[1]
+        reason = _REASON.get(code, "Error")
+        known = {"code": code, "name": reason}
+        text = None
+        if msg != reason:  # abort(N, 'msg'); without a message Werkzeug's own default description applies (not copied)
+            known["description"] = msg
+            text = "%d %s: %s" % (code, reason, msg)
+    else:
+        known, text = {}, node[2] if len(node) > 2 else None
+
+    class T(ast.NodeTransformer):
+        def visit_Attribute(self, n):
+            if isinstance(n.value, ast.Name) and n.value.id == arg and n.attr in known:
+                return ast.copy_location(ast.Constant(known[n.attr]), n)
+            return self.generic_visit(n)
+
+        def visit_Call(self, n):
+            if isinstance(n.func, ast.Name) and n.func.id == "str" and len(n.args) == 1 and not n.keywords \
+                    and isinstance(n.args[0], ast.Name) and n.args[0].id == arg and text is not None:
+                return ast.copy_location(ast.Constant(text), n)
+            return self.generic_visit(n)
+    return [ast.fix_missing_locations(T().visit(s)) for s in body]
+
+
 def _handle_errors(node, handlers, fw):
     """Flask @errorhandler(N): an abort(N) leaf answers with the handler's response instead."""
     if node[0] == "if":
@@ -511,7 +548,7 @@ def _handle_errors(node, handlers, fw):
     if h is not None:
         try:
             fx = _Fn([], [], fw)
-            return fx.body(list(h.body))
+            return fx.body(_bind_exc(h, node))
         except _No as e:
             raise _No("errorhandler %s: %s" % (h.name, e))
     return node

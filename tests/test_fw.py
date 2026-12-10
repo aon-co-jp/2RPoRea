@@ -198,3 +198,8 @@ def test_reaxt_mojo_json_text():
     hi = lit[("POST", "/hi")]("Hi", "C", "/hi")
     assert "who: Option<String>" in hi[0][0]
     assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None  # only echoed
+
+
+def test_bottle_merge_uses_parent_hooks():
+    b = _by(pyweb.routes(os.path.join(EX, "bottle")))
+    assert '"bottle-sample"' in b[("GET", "/extra")][1]

@@ -87,3 +87,13 @@ def sub_hi():
 
 
 app.mount("/sub", sub)
+
+extra = Bottle()
+
+
+@extra.get("/extra")
+def extra_route():
+    return "extra"
+
+
+app.merge(extra)

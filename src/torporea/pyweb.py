@@ -534,6 +534,7 @@ def routes(root: str) -> list:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
                     and isinstance(node.value, ast.Call) and _fname(node.value) in ("Flask", "Blueprint", "Bottle"):
                 fw_of[node.targets[0].id] = fw
+    merged = {}  # Bottle: child app name -> parent that merged it
     hooks = {}  # owner name (None: Bottle's default app) -> [("before" | "after", function)]
     bp_names = set()
     for _, fw, tree in files:
@@ -549,6 +550,11 @@ def routes(root: str) -> list:
             if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) == "mount" and len(node.args) == 2 \
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) and isinstance(node.args[1], ast.Name):
                 prefix[node.args[1].id] = node.args[0].value.rstrip("/")
+            # Bottle: parent.merge(child) copies child's routes as they are (no prefix); the parent handles them,
+            # so the parent's hooks run, not the child's
+            if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) == "merge" and len(node.args) == 1 \
+                    and isinstance(node.args[0], ast.Name) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                merged[node.args[0].id] = node.func.value.id
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for d in node.decorator_list:
                     # Flask: @app.before_request / @bp.after_request
@@ -564,6 +570,8 @@ def routes(root: str) -> list:
     def hooks_for(owner):
         if fw_of.get(owner) == "flask" or owner in bp_names:
             return app_hooks + (hooks.get(owner, []) if owner in bp_names else [])
+        while owner in merged:
+            owner = merged[owner]
         # Bottle: the decorated app's hooks; module-level @hook(...) belongs to the default app (owner None)
         return hooks.get(owner, []) + ([] if owner in fw_of else hooks.get(None, []))
     out = []

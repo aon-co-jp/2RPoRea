@@ -22,7 +22,7 @@ def test_flask_routes():
     assert rs[("GET", "/")] == ("raw", rs[("GET", "/")][1], False)
     assert '"Welcome"' in rs[("GET", "/")][1]
     item = rs[("GET", "/items/:item_id")][1]
-    assert "let p_item_id: i64" in item and "NOT_FOUND" in item and "wrapping_add" in item and 'q.get("q")' in item
+    assert "let p_item_id: i64" in item and "from_u16(404)" in item and "wrapping_add" in item and 'q.get("q")' in item
     search = rs[("GET", "/search")][1]
     assert "parse::<i64>().ok()).unwrap_or(1i64)" in search and '"page "' in search
     create = rs[("POST", "/items")][1]
@@ -166,3 +166,9 @@ def test_after_request_and_bottle_hooks():
     hi = b[("GET", "/sub/hi")][1]
     assert "from_u16(403)" in hi and '"bottle-sample"' not in hi  # mounted app keeps its own hooks
     assert '"bottle-sample"' in b[("GET", "/")][1]
+
+
+def test_after_request_on_error_responses():
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    item = rs[("GET", "/items/:item_id")][1]
+    assert item.count('"x-app"') >= 3  # the int-converter 404s and the success response

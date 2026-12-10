@@ -468,3 +468,15 @@ pip install .                      # 開発中 / under development
 - **Reaxt**: responses with headers are emitted with `action_reply` even inside branches (so `after_request` headers reach every action).
 - **Measured (WSL Ubuntu-24.04)**: Flask `/` and `/gone` carry `x-app: flask-sample`; `POST /api/data` gives 401 without a token (the hook runs first), 415 with a token and a form body, and `{"got":3}` with JSON. Bottle `/` carries `x-app: bottle-sample`; `/sub/hi` gives 403 without `k` and 200 with `?k=1` (the child does not get the parent's header). The existing Reaxt calls were rechecked. 150 pytest tests pass.
 - **Differences / open**: the 415, 500 and int-converter 404 responses do not get `after_request` headers (Flask does add them to the 415). JSON bodies in Reaxt and translating the body of a Mojolicious `under` gate are still open.
+
+## 2026-12-10 エラー応答にも after_request のヘッダー / after_request headers on error responses
+
+**日本語**
+- 415(`get_json()`)・500(Bottle の JSON)・int 変換子の 404 の応答にも `after_request` のヘッダーを付けるようにした(Flask と同じ)。
+- 実測(WSL): `/items/abc` 404・`/items/7` 200・トークンありの form 本文の `POST /api/data` 415 のすべてに `x-app: flask-sample`。既存の見本も再確認した。pytest 151件成功。
+- 未了: Reaxt での JSON 本文、Mojolicious の `under` の関所(sub)の中身の変換。
+
+**English**
+- The 415 (`get_json()`), 500 (Bottle JSON) and int-converter 404 responses now carry `after_request` headers too (as in Flask).
+- Measured (WSL): `/items/abc` 404, `/items/7` 200 and a form-body `POST /api/data` with a token (415) all carry `x-app: flask-sample`. The existing samples were rechecked. 151 pytest tests pass.
+- Open: JSON bodies in Reaxt; translating the body of a Mojolicious `under` gate (sub).

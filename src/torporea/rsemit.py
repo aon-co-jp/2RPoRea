@@ -183,11 +183,21 @@ def _leaf(e, kind, v, status, headers):
     return body
 
 
+def _err(status, msg, hs=()):
+    """An early-return plain-text error, with after_request headers when given."""
+    r = "hyper_compat::text_response(StatusCode::from_u16(%d).unwrap(), \"text/plain; charset=utf-8\", %s)" % (status, rs(msg))
+    if not hs:
+        return "return %s;" % r
+    sets = " ".join("r.headers_mut().insert(%s, %s.parse().unwrap());" % (rs(k.lower()), rs(v)) for k, v in hs)
+    return "{ let mut r = %s; %s return r; }" % (r, sets)
+
+
 def _tree(e, node):
     if node[0] == "jguard":
         e.body.add("json")
         msg = {415: "415 Unsupported Media Type", 500: "500 Internal Server Error"}[node[1]]
-        return "{ if !bct.starts_with(\"application/json\") { return hyper_compat::text_response(StatusCode::from_u16(%d).unwrap(), \"text/plain; charset=utf-8\", %s); } %s }" % (node[1], rs(msg), _tree(e, node[2]))
+        hs = node[3] if len(node) > 3 else ()
+        return "{ if !bct.starts_with(\"application/json\") { %s } %s }" % (_err(node[1], msg, hs), _tree(e, node[2]))
     if node[0] == "if":
         return "if %s { %s } else { %s }" % (_cond(e, node[1]), _tree(e, node[2]), _tree(e, node[3]))
     return _leaf(e, *node)
@@ -203,7 +213,7 @@ _BODY = ("let (bform, bjson, bct): (std::collections::HashMap<String, serde_json
          "(f, j, ct) };")
 
 
-def response(kind, v=None, status=200, int_params=(), src="query", none_text="None", headers=(), json_strict=False):
+def response(kind, v=None, status=200, int_params=(), src="query", none_text="None", headers=(), json_strict=False, err_headers=()):
     """Rust body for one handler. Either a leaf (kind: "text" | "json" | "abort") or kind == "tree" with v a
     tree of ("if", cond, a, b) / (kind, v, status, headers). Returns ("raw", code, uses_input).
     json_strict: reading JSON body values from a non-JSON request answers 415 (Flask request.get_json())."""
@@ -212,7 +222,8 @@ def response(kind, v=None, status=200, int_params=(), src="query", none_text="No
     pre = []
     for n in int_params:
         # Flask/Bottle int converter: ASCII digits only, otherwise 404
-        pre.append("let p_%s: i64 = { let t = %s; if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) { return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"404 Not Found\"); } match t.parse() { Ok(x) => x, Err(_) => return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"404 Not Found\") } };" % (n, e.param(n)))
+        nf = _err(404, "404 Not Found", err_headers)
+        pre.append("let p_%s: i64 = { let t = %s; if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) { %s } match t.parse() { Ok(x) => x, Err(_) => %s } };" % (n, e.param(n), nf, nf))
     if e.uses_q and src == "query":
         pre.append("let q: std::collections::HashMap<String, String> = hyper_compat::query_params(&req).into_iter().collect();")
     if e.body:

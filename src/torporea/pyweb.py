@@ -410,7 +410,7 @@ def _splice(hook, view):
     if hook[0] == "if":
         return ("if", hook[1], _splice(hook[2], view), _splice(hook[3], view))
     if hook[0] == "jguard":
-        return ("jguard", hook[1], _splice(hook[2], view))
+        return ("jguard", hook[1], _splice(hook[2], view)) + tuple(hook[3:])
     return view if hook == ("next",) else hook
 
 
@@ -449,7 +449,7 @@ def _with_headers(node, hs):
     if node[0] == "if":
         return ("if", node[1], _with_headers(node[2], hs), _with_headers(node[3], hs))
     if node[0] == "jguard":
-        return ("jguard", node[1], _with_headers(node[2], hs))
+        return ("jguard", node[1], _with_headers(node[2], hs), list(hs))
     kind, v, status, own = node
     keep = [(k, x) for k, x in own if k.lower() not in {a.lower() for a, _ in hs}]
     return (kind, v, status, keep + list(hs))
@@ -468,6 +468,7 @@ def _translate(fn, methods, path, fw, rel, out, hooks=()):
         fx = _Fn(params, ints, fw)
         body = list(fn.body)
         node_ = fx.body(body)
+        fx_err = []
         if fx.json_used:
             # Flask get_json() -> 415 / Bottle None.get() -> 500 for a non-JSON body, checked where the view runs
             # (after any before_request hook), not before
@@ -485,12 +486,13 @@ def _translate(fn, methods, path, fw, rel, out, hooks=()):
                 raise _No("after_request hook %s: %s" % (h.name, e))
         if added:
             node_ = _with_headers(node_, added)
+        fx_err = added
         for m in methods:
             TREES[(m, rp, rel)] = (node_, ints)
         if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
             tr = ("json", rsemit.const(node_[1]))
         else:
-            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False)
+            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False, err_headers=fx_err)
     except (_No, ValueError) as e:
         rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
         params = re.findall(r":(\w+)", rp)

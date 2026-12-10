@@ -70,3 +70,8 @@ def echo():
     if n:
         return jsonify(n=n, msg=data.get("msg"))
     return jsonify(n=None), 422
+
+
+from views import api  # noqa: E402
+
+app.register_blueprint(api, url_prefix="/api")

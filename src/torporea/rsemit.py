@@ -28,6 +28,12 @@ class Emitter:
         self.src, self.none_text = src, none_text
         self.uses_q = False
         self.body = set()  # {"form", "json"}
+        self.uses_jct = False
+
+    def _jq(self, n):
+        # Mojolicious $c->req->json->{k}: only a JSON body counts (undef otherwise)
+        self.uses_q = self.uses_jct = True
+        return "(if jct { input.get(%s).cloned() } else { None })" % rs(n)
 
     def _b(self, kind, n):
         """Body value as Option<serde_json::Value>: form (urlencoded) or JSON object."""
@@ -68,6 +74,8 @@ class Emitter:
                 out.append("s.push_str(&%s);" % self.param(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
+            elif k == "jq":
+                out.append("s.push_str(&%s.unwrap_or_else(|| %s.to_string()));" % (self._txt(self._jq(v[0])), rs(v[1] or "")))
             elif k in ("form", "json"):
                 n, d = v
                 out.append("s.push_str(&%s.unwrap_or_else(|| %s.to_string()));" % (self._txt(self._b(k, n)), rs(self.none_text if d is None else d)))
@@ -84,6 +92,8 @@ class Emitter:
             return "serde_json::Value::String(%s)" % self.string(v[1])
         if k == "int":
             return "serde_json::Value::from(%s)" % self.int_(v[1])
+        if k == "jqopt":
+            return "%s.unwrap_or(serde_json::Value::Null)" % self._jq(v[1])
         if k == "qopt" and self.src == "input":
             # query/form values are strings; a JSON body keeps its own type (Perl hashes keep numbers)
             self.uses_q = True
@@ -188,7 +198,14 @@ def response(kind, v=None, status=200, int_params=(), src="query", none_text="No
         pre.append("let q: std::collections::HashMap<String, String> = hyper_compat::query_params(&req).into_iter().collect();")
     if e.body:
         pre.append(_BODY)
-        if "json" in e.body and json_strict:
+        if "json" in e.body and json_strict in (True, "415"):
             pre.append("if !bct.starts_with(\"application/json\") { return hyper_compat::text_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, \"text/plain; charset=utf-8\", \"415 Unsupported Media Type\"); }")
+        elif "json" in e.body and json_strict == "500":
+            # Bottle: request.json is None for a non-JSON body, so None.get(..) raises -> 500
+            pre.append("if !bct.starts_with(\"application/json\") { return hyper_compat::text_response(StatusCode::INTERNAL_SERVER_ERROR, \"text/plain; charset=utf-8\", \"500 Internal Server Error\"); }")
         pre.append("let _ = (&bform, &bjson, &bct);")
+    if e.uses_jct:
+        # read the content type before read_input() takes the request
+        pre.insert(0, "let jct = req.headers().get(\"content-type\").and_then(|v| v.to_str().ok()).unwrap_or(\"\").to_ascii_lowercase().starts_with(\"application/json\"); let input = read_input(req).await;")
+        return ("raw", " ".join(pre + [body]), False)
     return ("raw", " ".join(pre + [body]), e.uses_q and src == "input")

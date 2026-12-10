@@ -99,12 +99,33 @@ def test_perl_bodies():
 
 
 def test_reaxt_actions(tmp_path):
-    from torporea.reaxt_bridge import collect
+    from torporea.reaxt_bridge import collect, emit_tree
     routes, lit = collect(os.path.join(EX, "flask"))
-    assert ("flask", "GET", "/db", "app.py") in routes
-    assert lit[("GET", "/")].value == "Welcome" and lit[("GET", "/gone")].status == 410
-    assert ("GET", "/greet") not in lit and ("GET", "/db") not in lit
+    assert ("flask", "GET", "/db", "app.py") in routes and ("GET", "/db") not in lit
+    greet = lit[("GET", "/greet")]("GetGreet", "GET_GREET", "/greet")
+    assert greet[1] == ("GetGreetIn", "String") and "Denied::new(400, \"name required\")" in greet[2] and "Denied::new(403" in greet[2]
+    item = lit[("GET", "/items/:item_id")]("GetItem", "C", "/items/:item_id")
+    assert "Option<String>" in item[0][1] and "Denied::new(404" in item[2] and "item_id: String" in item[0][0]
+    note = lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id")
+    assert note[2].startswith("@status ") and "Ok((204," in note[2]
+    # request bodies are not expressible as a typed action
+    assert lit[("POST", "/form")]("Form", "C", "/form") is None
     out = tmp_path / "o"
     assert run(os.path.join(EX, "mojolicious"), str(out), rpoem_path="F:/RPoem") == 0
     main = (out / "reaxt-server" / "src" / "main.rs").read_text(encoding="utf-8")
     assert '"GetStatus"' in main and "Denied::new(410" in main and "TODO: port GET /db" in main
+    assert "GetItemsByIdIn" in main and "Option<String>" in main
+
+
+def test_blueprint_and_methodview():
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    assert rs[("GET", "/api/ping")] == ("json", {"pong": True})
+    assert "from_u16(204)" in rs[("DELETE", "/api/notes/:note_id")][1]
+    assert ("GET", "/old/ping") not in rs  # register_blueprint(url_prefix=) wins
+
+
+def test_bottle_json_500_and_mojo_json_only():
+    b = _by(pyweb.routes(os.path.join(EX, "bottle")))[("POST", "/api/echo")][1]
+    assert "INTERNAL_SERVER_ERROR" in b
+    m = _by(perl.routes(os.path.join(EX, "mojolicious")))[("POST", "/api/echo")][1]
+    assert "let jct = " in m and "if jct" in m

@@ -42,8 +42,10 @@ def _toks(s: str):
             raise _Unsupported(s[pos:pos + 20])
         pos = m.end()
         k = m.lastgroup
-        if k == "param":
-            out.append(("param", m.group(4) or m.group(5) or m.group(6) or m.group(7) or m.group(8) or m.group(9)))
+        if k == "param" and m.group(9):
+            out.append(("jparam", m.group(9)))  # $c->req->json->{k}: JSON body only
+        elif k == "param":
+            out.append(("param", m.group(4) or m.group(5) or m.group(6) or m.group(7) or m.group(8)))
         else:
             out.append((k, m.group(k)))
     return out
@@ -76,10 +78,12 @@ class _P:
     def literal(self):
         """Returns an rsemit value tree (constants as ("lit", x))."""
         k, v = self.peek()
-        if k in ("param", "var") or (k == "str" and self._concat_ahead()):
+        if k in ("param", "jparam", "var") or (k == "str" and self._concat_ahead()):
             parts = self.text()
             if len(parts) == 1 and parts[0][0] == "query":
                 return ("qopt", parts[0][1][0])  # a missing param is undef -> JSON null
+            if len(parts) == 1 and parts[0][0] == "jq":
+                return ("jqopt", parts[0][1][0])
             return ("str", parts)
         if v == "{":
             self.take()
@@ -126,6 +130,8 @@ class _P:
                 parts.append(("lit", _unquote(v)))
             elif k == "param" and v in self.params:
                 parts.append(("param", v))
+            elif k == "jparam":
+                parts.append(("jq", (v, "")))
             elif k == "param":
                 # Mojolicious param() / Dancer param()/query_parameters: not a placeholder, so the query (or form body)
                 parts.append(("query", (v, "")))
@@ -157,8 +163,13 @@ def _split(b: str):
     return [x for x in out if x]
 
 
+NODES = {}  # (METHOD, path, file) -> response tree, for reaxt_bridge
+_LAST = [None]
+
+
 def _wrap(kind, val, status):
     """Old shapes for constants (kept for compatibility), rsemit raw code for dynamic values."""
+    _LAST[0] = (kind, val, status, [])
     if kind == "text" and all(k == "lit" for k, _ in val):
         tr = ("text", val)
     elif kind == "text":
@@ -250,8 +261,12 @@ def routes(root: str) -> list:
                 path = re.sub(r"[:*](\w+)", r":\1", path)
                 params = re.findall(r":(\w+)", path)
                 e = _balanced(t, m.end() - 1)
+                _LAST[0] = None
                 tr = translate(t[m.end():e - 1], params, ser) if e else None
+                node = _LAST[0] if tr is not None else None
                 for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
+                    if node is not None:
+                        NODES[(mm, path, rel)] = node
                     out.append((mm, path, params, tr, rel))
     return out
 

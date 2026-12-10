@@ -1,74 +1,288 @@
-"""Flask / Bottle / Perl routes -> Reaxt actions (RPoRea), reusing the Express emitter.
+"""Flask / Bottle / Perl routes -> typed Reaxt actions (RPoRea).
 
-Only responses that the Express `Handler` model can express are carried over: literal text, JSON whose
-values are constants, a whole route parameter (`@@params:x`) or an optional query value (`@@query:x`,
-null when absent), with a literal status and headers. Everything else (branches, bodies, int converters,
-string building) stays a 501 TODO action in `reaxt-server`; the RPoem backend keeps the full translation.
+Works on the response trees that pyweb.py / perl.py build (the same trees the RPoem output is made from):
+  * input: a `wire_struct!` with one `String` field per path parameter and one `Option<String>` per query
+    value the handler reads (Connect passes them in the JSON body, e.g. `{"name":"x","q":null}`);
+  * output: `String` for text, or typed `wire_struct!` structs for JSON (bool/i64/f64/String, `Option<String>`
+    for null and optional query values, `Vec<T>` for uniform arrays);
+  * branches (`if`/`elif`/`else`, `not`/`and`/`or`, `==`/`!=`, truthiness) become Rust `if`s;
+  * 4xx/5xx leaves and `abort` become `Err(Denied::new(N, msg))`; one 2xx status other than 200 uses
+    `action_status`; literal headers on a single-leaf handler use `action_reply`;
+  * Flask/Bottle int converters parse the `String` field and answer 404 like the original.
+Request bodies (form / JSON), mixed success types and anything else are not expressible as one typed action
+and stay 501 TODO actions; the RPoem backend keeps the full translation.
 """
 from __future__ import annotations
 
+import json
+import re
+
 from . import perl, pyweb
-from .express_body import Handler
+
+_KW = set("as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref "
+          "return self Self static struct super trait true type unsafe use where while async await dyn".split())
+_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _json_value(v):
-    k = v[0]
-    if k == "lit":
-        if isinstance(v[1], str) and v[1].startswith("@@"):
-            raise ValueError
-        return v[1]
-    if k == "str" and len(v[1]) == 1 and v[1][0][0] == "param":
-        return "@@params:" + v[1][0][1]
-    if k == "qopt":
-        return "@@query:" + v[1]
-    if k == "dict":
-        return {kk: _json_value(x) for kk, x in v[1]}
-    if k == "list":
-        return [_json_value(x) for x in v[1]]
-    raise ValueError
+class _No(Exception):
+    pass
 
 
-def _from_tree(node, ints):
-    if ints or node[0] not in ("text", "json", "abort"):
-        return None
-    if node[0] == "abort":
-        return Handler(node[2], node[1], is_send=True)
-    kind, v, status, headers = node
+def rs(s):
+    return json.dumps(s, ensure_ascii=False)
+
+
+class _Gen:
+    def __init__(self, mn, params, ints, none_text):
+        self.mn, self.params, self.ints, self.none_text = mn, params, ints, none_text
+        self.query = []
+        self.defs = []
+
+    def _field(self, n):
+        if not _ID.match(n) or n in _KW:
+            raise _No("field name")
+        return n
+
+    def q(self, n):
+        n = self._field(n)
+        if n in self.params:
+            raise _No("query name clashes with a path parameter")
+        if n not in self.query:
+            self.query.append(n)
+        return "i.%s" % n
+
+    def int_(self, x):
+        k = x[0]
+        if k == "pint":
+            return "p_%s" % x[1]
+        if k == "ilit":
+            return "(%di64)" % x[1]
+        if k == "qint":
+            n, d = x[1]
+            return "%s.as_deref().and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(%di64)" % (self.q(n), d)
+        if k in ("+", "-", "*"):
+            return "(%s).wrapping_%s(%s)" % (self.int_(x[1]), {"+": "add", "-": "sub", "*": "mul"}[k], self.int_(x[2]))
+        raise _No("int")
+
+    def string(self, parts):
+        out = []
+        for k, v in parts:
+            if k == "lit":
+                out.append("s.push_str(%s);" % rs(v))
+            elif k == "param":
+                out.append("s.push_str(&i.%s);" % self._field(v))
+            elif k == "int":
+                out.append("s.push_str(&%s.to_string());" % self.int_(v))
+            elif k == "query":
+                n, d = v
+                out.append("s.push_str(%s.as_deref().unwrap_or(%s));" % (self.q(n), rs(self.none_text if d is None else d)))
+            else:
+                raise _No("body value")
+        return "{ let mut s = String::new(); %s s }" % " ".join(out)
+
+    # ---- typed JSON: (rust type, rust expr)
+    def typed(self, v, name):
+        k = v[0]
+        if k == "lit":
+            x = v[1]
+            if x is None:
+                return "Option<String>", "None"
+            if isinstance(x, bool):
+                return "bool", "true" if x else "false"
+            if isinstance(x, int):
+                return "i64", "%di64" % x
+            if isinstance(x, float):
+                t = repr(x)
+                return "f64", (t if ("." in t or "e" in t) else t + ".0") + "f64"
+            if isinstance(x, str):
+                return "String", "%s.to_string()" % rs(x)
+            if isinstance(x, (list, dict)):
+                return self.typed(_lift(x), name)
+            raise _No("literal")
+        if k == "str":
+            return "String", self.string(v[1])
+        if k == "int":
+            return "i64", self.int_(v[1])
+        if k == "qopt":
+            return "Option<String>", "%s.clone()" % self.q(v[1])
+        if k == "list":
+            if not v[1]:
+                raise _No("empty array")
+            items = [self.typed(x, name + "Item") for x in v[1]]
+            if any(t != items[0][0] for t, _ in items):
+                raise _No("mixed array")
+            return "Vec<%s>" % items[0][0], "vec![%s]" % ", ".join(e for _, e in items)
+        if k == "dict":
+            if not v[1]:
+                raise _No("empty object")
+            fields = []
+            for key, x in v[1]:
+                if not _ID.match(key) or key in _KW:
+                    raise _No("key " + key)
+                t, e = self.typed(x, name + key[:1].upper() + key[1:])
+                fields.append((key, t, e))
+            decl = ", ".join("%s: %s" % (f, t) for f, t, _ in fields)
+            d = "    #[derive(Debug)]\n    #[allow(non_snake_case, dead_code)]\n    struct %s { %s }\n    reaxt_actions::wire_struct!(%s { %s });" % (name, decl, name, decl)
+            if d not in self.defs:
+                self.defs.append(d)
+            return name, "%s { %s }" % (name, ", ".join("%s: %s" % (f, e) for f, _, e in fields))
+        raise _No(k)
+
+    def cond(self, c):
+        k = c[0]
+        if k == "not":
+            return "!(%s)" % self.cond(c[1])
+        if k in ("and", "or"):
+            return "(%s %s %s)" % (self.cond(c[1]), "&&" if k == "and" else "||", self.cond(c[2]))
+        v = c[1]
+        if k == "truthy":
+            if v[0] == "int":
+                return "(%s != 0)" % self.int_(v[1])
+            if v[0] == "qopt":
+                return "%s.as_deref().is_some_and(|t| !t.is_empty())" % self.q(v[1])
+            if v[0] == "str":
+                return "!%s.is_empty()" % self.string(v[1])
+            raise _No("truthy")
+        lit = c[2]
+        if isinstance(lit, int) and not isinstance(lit, bool):
+            if v[0] != "int":
+                raise _No("int compare")
+            e = "(%s == %di64)" % (self.int_(v[1]), lit)
+        elif v[0] == "qopt":
+            e = "(%s.as_deref() == Some(%s))" % (self.q(v[1]), rs(lit))
+        elif v[0] == "str":
+            e = "(%s == %s)" % (self.string(v[1]), rs(lit))
+        else:
+            raise _No("compare")
+        return e if k == "eq" else "!" + e
+
+
+def _lift(x):
+    if isinstance(x, dict):
+        return ("dict", [(k, _lift(v)) for k, v in x.items()])
+    if isinstance(x, list):
+        return ("list", [_lift(v) for v in x])
+    return ("lit", x)
+
+
+def _leaves(node):
+    if node[0] == "if":
+        return _leaves(node[2]) + _leaves(node[3])
+    return [node]
+
+
+def _err_msg(leaf):
+    kind, v, status, _ = leaf
+    if kind == "abort":
+        return v
+    if kind == "text" and all(k == "lit" for k, _ in v):
+        return "".join(x for _, x in v)
+    if kind == "json":
+        val = v
+        if val[0] == "lit":
+            val = _lift(val[1])
+        if val[0] == "dict":
+            for key in ("error", "message", "msg"):
+                for kk, x in val[1]:
+                    if kk == key and x[0] == "lit" and isinstance(x[1], str):
+                        return x[1]
+        try:
+            from .rsemit import const, is_const
+            if is_const(val):
+                return json.dumps(const(val), ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            pass
+    raise _No("dynamic error body")
+
+
+def emit_tree(mn, path, node, ints, none_text):
+    """(defs, (tin, tout), closure, notes) or None."""
+    params = re.findall(r":(\w+)", path)
+    g = _Gen(mn, params, ints, none_text)
     try:
-        if kind == "text":
-            if not all(k == "lit" for k, _ in v):
-                return None
-            return Handler(status, "".join(x for _, x in v), is_send=True, headers=list(headers))
-        return Handler(status, _json_value(v), headers=list(headers))
-    except ValueError:
+        for p in params:
+            g._field(p)
+        oks = [l for l in _leaves(node) if l[0] != "abort" and l[2] < 400]
+        statuses = {l[2] for l in oks} or {200}
+        if any(not 200 <= s < 300 for s in statuses):
+            raise _No("3xx/1xx status")
+        kinds = {l[0] for l in oks}
+        if len(kinds) > 1:
+            raise _No("mixed text/json")
+        headers = [h for l in oks for h in l[3]]
+        if headers and node[0] == "if":
+            raise _No("headers in a branch")
+        reply = bool(headers)
+        status_mode = statuses != {200}
+        tout = None
+
+        def leaf(l):
+            nonlocal tout
+            kind, v, status, hs = l
+            if kind == "abort" or status >= 400:
+                return "Err(reaxt::backend::Denied::new(%d, %s))" % (status, rs(_err_msg(l)))
+            if kind == "text":
+                t, e = "String", g.string(v)
+            else:
+                t, e = g.typed(v, mn + "Out")
+            if tout is None:
+                tout = t
+            elif tout != t:
+                raise _No("different success types")
+            if reply:
+                return "Ok(reaxt_actions::ActionReply::status(%d, %s)%s)" % (status, e, "".join(".header(%s, %s)" % (rs(k), rs(x)) for k, x in hs))
+            if status_mode:
+                return "Ok((%d, %s))" % (status, e)
+            return "Ok(%s)" % e
+
+        def walk(n):
+            if n[0] == "if":
+                return "if %s { %s } else { %s }" % (g.cond(n[1]), walk(n[2]), walk(n[3]))
+            return leaf(n)
+
+        body = walk(node)
+        if tout is None:
+            tout = "String"  # only error leaves (e.g. abort(410))
+        pre = "".join(
+            "let p_%s: i64 = if !i.%s.is_empty() && i.%s.bytes().all(|b| b.is_ascii_digit()) { match i.%s.parse() { Ok(x) => x, Err(_) => return Err(reaxt::backend::Denied::new(404, \"Not Found\")) } } else { return Err(reaxt::backend::Denied::new(404, \"Not Found\")) }; " % (n, n, n, n)
+            for n in ints)
+    except _No:
         return None
+    fields = ["%s: String" % p for p in params] + ["%s: Option<String>" % q for q in g.query]
+    defs = list(g.defs)
+    if fields:
+        tin = mn + "In"
+        decl = ", ".join(fields)
+        defs.insert(0, "    #[derive(Debug)]\n    #[allow(non_snake_case, dead_code)]\n    struct %s { %s }\n    reaxt_actions::wire_struct!(%s { %s });" % (tin, decl, tin, decl))
+        arg = "i"
+    else:
+        tin, arg = "()", "_"
+    prefix = "@reply " if reply else ("@status " if status_mode else "")
+    closure = "%s|_, %s: %s| { %s%s }" % (prefix, arg, tin, pre, body)
+    return defs, (tin, tout), closure, []
 
 
-def _from_perl(tr):
-    status = 200
-    if tr and tr[0] == "status":
-        status, tr = tr[1], tr[2]
-    if not tr:
-        return None
-    if tr[0] == "text":
-        return Handler(status, "".join(x for _, x in tr[1]), is_send=True)
-    if tr[0] == "json":
-        return Handler(status, tr[1])
-    return None
+class Emit:
+    """Called by reaxt_gen.render in place of express_gen.emit."""
+
+    def __init__(self, node, ints, none_text):
+        self.node, self.ints, self.none_text = node, ints, none_text
+
+    def __call__(self, mn, const, path):
+        return emit_tree(mn, path, self.node, self.ints, self.none_text)
 
 
 def collect(root: str):
-    """([(fw, METHOD, path, file)], {(METHOD, path): Handler})."""
+    """([(fw, METHOD, path, file)], {(METHOD, path): Emit})."""
     routes, lit = [], {}
     for r in pyweb.routes(root):
         routes.append((r[5], r[0], r[1], r[4]))
         tree = pyweb.TREES.get((r[0], r[1], r[4]))
-        h = _from_tree(*tree) if tree else None
-        if h is not None:
-            lit[(r[0], r[1])] = h
+        if tree and r[3] is not None:
+            lit[(r[0], r[1])] = Emit(tree[0], tree[1], "None")
     for m, path, _, tr, rel in perl.routes(root):
         routes.append(("perl", m, path, rel))
-        h = _from_perl(tr)
-        if h is not None:
-            lit[(m, path)] = h
+        node = perl.NODES.get((m, path, rel))
+        if node is not None and tr is not None:
+            lit[(m, path)] = Emit(node, (), "")
     return routes, lit

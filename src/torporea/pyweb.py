@@ -375,12 +375,52 @@ def _decorated(fn, fw):
                 yield [x.value.upper() for x in m.elts], path
 
 
+def _str_kw(call, name):
+    for k in call.keywords:
+        if k.arg == name and isinstance(k.value, ast.Constant) and isinstance(k.value.value, str):
+            return k.value.value
+    return None
+
+
+def _join(prefix, rule):
+    # Flask Blueprint: url_prefix.rstrip("/") + "/" + rule.lstrip("/")
+    if not prefix:
+        return rule
+    return prefix.rstrip("/") + "/" + rule.lstrip("/") if rule else prefix
+
+
+def _translate(fn, methods, path, fw, rel, out):
+    tr, why = None, ""
+    try:
+        rp, params, ints = _conv_path(path, fw)
+        fx = _Fn(params, ints, fw)
+        body = list(fn.body)
+        node_ = fx.body(body)
+        for m in methods:
+            TREES[(m, rp, rel)] = (node_, ints)
+        if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
+            tr = ("json", rsemit.const(node_[1]))
+        else:
+            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict={"flask": "415", "bottle": "500"}[fw])
+    except (_No, ValueError) as e:
+        rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
+        params = re.findall(r":(\w+)", rp)
+        why = str(e)
+    for m in methods:
+        if m in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+            out.append((m, rp, params, tr, rel, fw, why))
+
+
 def routes(root: str) -> list:
-    """[(METHOD, path, params, tr_or_None, rel, framework, reason)]."""
-    out = []
-    for d, dirs, files in os.walk(root):
+    """[(METHOD, path, params, tr_or_None, rel, framework, reason)].
+
+    Flask Blueprints: `bp = Blueprint(.., url_prefix='/p')` and `app.register_blueprint(bp, url_prefix='/q')`
+    (the registration wins) prefix the routes declared with `@bp.…`. Class views: `class V(MethodView)` with
+    get/post/put/patch/delete methods, registered by `<app|bp>.add_url_rule('/p', view_func=V.as_view('n'))`."""
+    files = []
+    for d, dirs, fnames in os.walk(root):
         dirs[:] = [x for x in dirs if x not in (".git", "venv", ".venv", "__pycache__", "node_modules")]
-        for fn in sorted(files):
+        for fn in sorted(fnames):
             if not fn.endswith(".py"):
                 continue
             p = os.path.join(d, fn)
@@ -392,30 +432,43 @@ def routes(root: str) -> list:
                 tree = ast.parse(src)
             except SyntaxError:
                 continue
-            rel = os.path.relpath(p, root).replace("\\", "/")
-            for node in ast.walk(tree):
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                for methods, path in _decorated(node, fw):
-                    tr, why = None, ""
-                    try:
-                        rp, params, ints = _conv_path(path, fw)
-                        fx = _Fn(params, ints, fw)
-                        node_ = fx.body(node.body)
-                        for m in methods:
-                            TREES[(m, rp, rel)] = (node_, ints)
-                        if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
-                            tr = ("json", rsemit.const(node_[1]))
-                        else:
-                            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=fw == "flask")
-                    except (_No, ValueError) as e:
-                        rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
-                        params = re.findall(r":(\w+)", rp)
-                        why = str(e)
-                    for m in methods:
-                        if m in ("GET", "POST", "PUT", "PATCH", "DELETE"):
-                            out.append((m, rp, params, tr, rel, fw, why))
+            files.append((os.path.relpath(p, root).replace("\\", "/"), fw, tree))
+    prefix, views = {}, {}
+    for _, fw, tree in files:  # blueprint prefixes and class views across all files (matched by name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)                     and isinstance(node.value, ast.Call) and _fname(node.value) == "Blueprint":
+                prefix.setdefault(node.targets[0].id, _str_kw(node.value, "url_prefix") or "")
+            if isinstance(node, ast.ClassDef) and any(_name(b) == "MethodView" for b in node.bases):
+                views[node.name] = node
+    for _, fw, tree in files:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _fname(node) == "register_blueprint" and node.args and isinstance(node.args[0], ast.Name):
+                p = _str_kw(node, "url_prefix")
+                if p is not None:
+                    prefix[node.args[0].id] = p
+    out = []
+    for rel, fw, tree in files:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    owner = d.func.value.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
+                    fake = type("F", (), {"decorator_list": [d]})
+                    for methods, path in _decorated(fake, fw):
+                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out)
+            if isinstance(node, ast.Call) and _fname(node) == "add_url_rule" and node.args                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                vf = next((k.value for k in node.keywords if k.arg == "view_func"), None)
+                cls = vf.func.value.id if isinstance(vf, ast.Call) and isinstance(vf.func, ast.Attribute) and vf.func.attr == "as_view" and isinstance(vf.func.value, ast.Name) else None
+                owner = node.func.value.id if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else None
+                if cls in views:
+                    path = _join(prefix.get(owner, ""), node.args[0].value)
+                    for m in views[cls].body:
+                        if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in _METHODS:
+                            _translate(m, [m.name.upper()], path, fw, rel, out)
     return out
+
+
+def _name(e):
+    return e.id if isinstance(e, ast.Name) else e.attr if isinstance(e, ast.Attribute) else None
 
 
 def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:

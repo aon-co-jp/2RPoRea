@@ -95,6 +95,33 @@ def not_found(e):
     return {"error": "no such page"}, 404
 
 
+class ShopError(Exception):
+    pass
+
+
+class OutOfStock(ShopError):
+    pass
+
+
+@app.errorhandler(ShopError)
+def shop_error(e):
+    return {"error": "shop"}, 409
+
+
+@app.get("/buy/<int:n>")
+def buy(n):
+    if n == 0:
+        raise OutOfStock()
+    if n == 13:
+        raise ValueError("unlucky")
+    return {"bought": n}
+
+
+@app.teardown_request
+def close_db(exc):
+    print("closing db", exc)
+
+
 @app.after_request
 def stamp(resp):
     resp.headers["X-App"] = "flask-sample"

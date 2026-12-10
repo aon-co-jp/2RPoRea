@@ -94,7 +94,7 @@ def test_branches_and_bodies():
 
 def test_perl_bodies():
     m = _by(perl.routes(os.path.join(EX, "mojolicious")))
-    assert 'input.get("n")' in m[("POST", "/api/echo")][1]
+    assert 'mj.as_ref().and_then(|m| m.get("n"))' in m[("POST", "/api/echo")][1]  # body as JSON, any Content-Type
     d = _by(perl.routes(os.path.join(EX, "dancer")))
     assert d[("POST", "/form")][0] == "status" and 'input.get("title")' in d[("POST", "/form")][2][1]
 
@@ -215,7 +215,7 @@ def test_flask_404_handler_as_fallback(tmp_path):
     from torporea import pyweb as pw
     pw.write(os.path.join(EX, "flask"), str(tmp_path), rpoem_path="F:/RPoem")
     main = (tmp_path / "src" / "main.rs").read_text(encoding="utf-8")
-    assert ".fallback(h" in main and "no such page" in main and "__rporea_not_found__" not in main
+    assert ".not_found(h" in main and "no such page" in main and "__rporea_not_found__" not in main
 
 
 def test_flask_exception_class_handlers():

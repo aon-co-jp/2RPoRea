@@ -721,13 +721,13 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     extra_rt = [("GET", "/__rporea_not_found__", [], nf_tr, "")] if nf_tr is not None else []
     main = render_main([r[:5] for r in rts] + extra_rt, laravel=False)
     if extra_rt:
-        # serve the app's 404 handler as the router fallback (GET/HEAD; other methods keep the router's 404/405)
+        # serve the app's 404 handler for unmatched paths of any method (Router::not_found; 405 stays the router's)
         m = re.search(r'\s*\.at\("/__rporea_not_found__", get\((h\d+)\(\)\)\)', main)
         main = main.replace(m.group(0), "", 1)
         main = main.replace("/// GET /__rporea_not_found__ <-", "/// Flask @app.errorhandler(404): router fallback <-", 1)
         old = "Server::new(TcpListener::bind(([127, 0, 0, 1], port))).run(app).await"
         assert old in main
-        main = main.replace(old, "open_runo_poem_compat::hyper_compat::serve(app.build().fallback(%s()), std::net::SocketAddr::from(([127, 0, 0, 1], port))).await" % m.group(1), 1)
+        main = main.replace(old, "open_runo_poem_compat::hyper_compat::serve(app.build().not_found(%s()), std::net::SocketAddr::from(([127, 0, 0, 1], port))).await" % m.group(1), 1)
     main = main.replace("PHP(Laravel)", "Python(Flask/Bottle)").replace("(Laravel)", "(Flask/Bottle)").replace("unwrap_or(3002)", "unwrap_or(3004)")
     # Bottle serialises with json.dumps (source key order); Flask sorts keys, which is serde_json's default
     sj = '{ version = "1", features = ["preserve_order"] }' if any(r[5] == "bottle" for r in rts) else '"1"'

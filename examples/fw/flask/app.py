@@ -108,6 +108,25 @@ def shop_error(e):
     return {"error": "shop"}, 409
 
 
+class Teapot(Exception):
+    pass
+
+
+@app.errorhandler(Teapot)
+def teapot(e):
+    return {"error": str(e)}, 418
+
+
+@app.errorhandler(410)
+def gone_page(e):
+    return {"code": e.code, "name": e.name}, 410
+
+
+@app.get("/tea")
+def tea():
+    raise Teapot("short and stout")
+
+
 @app.get("/buy/<int:n>")
 def buy(n):
     if n == 0:

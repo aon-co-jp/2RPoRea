@@ -61,7 +61,11 @@ def test_perl_samples():
         assert "form_decode" in rs[("GET", "/hello/:name")][1]
         items = rs[("GET", "/items/:id")][1]
         assert 'input.get("q")' in items and "serde_json::Value::Null" in items
-        assert rs[("POST", "/items")] == ("status", 201, ("text", [("lit", "created")]))
+        it = rs[("POST", "/items")]
+        if d == "dancer":  # serializer JSON: a body that is not JSON gives 500
+            assert it[0] == "raw" and "from_u16(500)" in it[1] and "created" in it[1]
+        else:
+            assert it == ("status", 201, ("text", [("lit", "created")]))
         assert rs[("GET", "/gone")] == ("status", 410, ("text", [("lit", "Gone")]))
         assert rs[("GET", "/status")] == ("json", {"ok": 1, "tags": ["a", "b"], "nil": None})
         assert rs[("GET", "/db")] is None
@@ -96,7 +100,9 @@ def test_perl_bodies():
     m = _by(perl.routes(os.path.join(EX, "mojolicious")))
     assert 'mj.as_ref().and_then(|m| m.get("n"))' in m[("POST", "/api/echo")][1]  # body as JSON, any Content-Type
     d = _by(perl.routes(os.path.join(EX, "dancer")))
-    assert d[("POST", "/form")][0] == "status" and 'input.get("title")' in d[("POST", "/form")][2][1]
+    form = d[("POST", "/form")][1]  # serializer JSON: body_parameters is the JSON body
+    assert 'm.get("title")' in form and "from_u16(500)" in form
+    assert 'm.get("who")' in d[("POST", "/data")][1]
 
 
 def test_reaxt_actions(tmp_path):
@@ -197,7 +203,7 @@ def test_reaxt_mojo_json_text():
     _, lit = reaxt_bridge.collect(os.path.join(EX, "mojolicious"))
     hi = lit[("POST", "/hi")]("Hi", "C", "/hi")
     assert "who: Option<String>" in hi[0][0]
-    assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None  # only echoed
+    assert "LightValue" in lit[("POST", "/api/echo")]("Echo", "C", "/api/echo")[0][0]  # only echoed: passed through
 
 
 def test_bottle_merge_uses_parent_hooks():
@@ -229,3 +235,19 @@ def test_flask_teardown_listed(tmp_path):
     assert run(os.path.join(EX, "flask"), str(out), rpoem_path="F:/RPoem") == 0
     mig = (out / "MIGRATION.md").read_text(encoding="utf-8")
     assert "## Not ported" in mig and "close_db" in mig
+
+
+def test_flask_errorhandler_uses_e(tmp_path):
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    assert 'short and stout' in rs[("GET", "/tea")][1] and "from_u16(418)" in rs[("GET", "/tea")][1]
+    assert 'Gone' in rs[("GET", "/gone")][1] and "from_u16(410)" in rs[("GET", "/gone")][1]
+    app = tmp_path / "a"
+    app.mkdir()
+    (app / "app.py").write_text(
+        "from flask import Flask, abort\napp = Flask(__name__)\n\n"
+        "@app.errorhandler(404)\ndef nf(e):\n    return {'d': e.description, 's': str(e)}, 404\n\n"
+        "@app.get('/a')\ndef a():\n    abort(404, 'no a')\n\n"
+        "@app.get('/b')\ndef b():\n    abort(404)\n", encoding="utf-8")
+    r = _by(pyweb.routes(str(app)))
+    assert 'no a' in r[("GET", "/a")][1] and '404 Not Found: no a' in r[("GET", "/a")][1]
+    assert r[("GET", "/b")] is None  # Werkzeug's default description is not copied: 501

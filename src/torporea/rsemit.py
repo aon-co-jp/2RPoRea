@@ -215,6 +215,10 @@ def _tree(e, node):
         msg = {415: "415 Unsupported Media Type", 500: "500 Internal Server Error"}[node[1]]
         hs = node[3] if len(node) > 3 else ()
         return "{ if !bct.starts_with(\"application/json\") { %s } %s }" % (_err(node[1], msg, hs), _tree(e, node[2]))
+    if node[0] == "dguard":
+        e.uses_q = e.uses_jct = True
+        return "{ if !mbody.is_empty() && !jct.starts_with(\"multipart/\") && serde_json::from_slice::<serde_json::Value>(&mbody).is_err() { %s } %s }" % (
+            _err(500, "500 Internal Server Error", ()), _tree(e, node[1]))
     if node[0] == "if":
         return "if %s { %s } else { %s }" % (_cond(e, node[1]), _tree(e, node[2]), _tree(e, node[3]))
     return _leaf(e, *node)

@@ -216,6 +216,11 @@ def _last(b: str, params: list, env: dict, status: int = 200, serializer: bool =
 def translate(body: str, params: list, serializer: bool = False):
     """Zero or more `my $x = EXPR;` (text EXPR only), then one translatable final statement."""
     b = re.sub(r"(?m)#.*$", "", body)
+    if serializer:
+        # Dancer2 with `set serializer => 'JSON'` deserializes the body whatever its Content-Type (multipart
+        # aside) and body_parameters / request->data then hold that JSON (Dancer2::Core::Request::deserialize)
+        b = re.sub(r"""\bbody_parameters->get\(\s*['"](\w+)['"]\s*\)""", r"$c->req->json->{\1}", b)
+        b = re.sub(r"""\brequest->data->\{\s*['"]?(\w+)['"]?\s*\}""", r"$c->req->json->{\1}", b)
     b = re.sub(r"^\s*my\s*\(?\s*\$\w+\s*\)?\s*=\s*(?:shift|@_)\s*;", "", b).strip()
     stmts = _split(b)
     if not stmts:
@@ -381,6 +386,10 @@ def routes(root: str) -> list:
                 if tr is not None and isinstance(gated, str):
                     node = _gate(gated, params, node)
                     tr = rsemit.response("tree", node, 200, (), "input", "") if node is not None else None
+                if node is not None and ser and meth in ("POST", "PUT", "PATCH", "DELETE"):
+                    # Dancer2: a body that is not valid JSON makes the serializer fail -> 500
+                    node = ("dguard", node)
+                    tr = rsemit.response("tree", node, 200, (), "input", "")
                 for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
                     if node is not None:
                         NODES[(mm, path, rel)] = node

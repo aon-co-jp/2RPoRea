@@ -602,3 +602,19 @@ pip install .                      # 開発中 / under development
 - Measured (WSL): `/buy/0` (`OutOfStock` subclasses `ShopError`) -> 409 `{"error":"shop"}`, `/buy/13` (`ValueError`) -> 500, `/buy/5` -> 200; Reaxt gives 409, 500 and 200; MIGRATION.md lists `close_db`. The existing samples were rechecked. 159 pytest tests pass.
 - Research (sources): Flask error handling and its docs source (status code first, then the most specific class in the hierarchy; with both HTTPException and Exception handlers, HTTPException wins; unhandled exceptions give 500), the Flask test file, and a report on the MRO lookup (URLs in the Japanese section above).
 - Adopted: the lookup order (status code, class, generic). Not adopted: multiple inheritance and builtin exception inheritance are not modelled; unclear cases are 501. In Reaxt a 409 carries the code `internal` (Reaxt's own mapping). That a teardown's return value is ignored was not confirmed in the sources; it is a judgement based on Flask's flow.
+
+## 2026-12-11 全メソッドの 404 ハンドラー・Mojolicious の req->json / 404 handler for every method, Mojolicious req->json
+
+**日本語**
+- **RPoem に `Router::not_found` を追加**(RPoem 67c1ba6): どの経路の形にも一致しない要求を、メソッドに関係なく受ける。経路の形はあってメソッドが違う要求は、これまでどおりルーターの 405。ルーターの試験 17件成功。
+- 2RPoRea は Flask の `@app.errorhandler(404)` を、`fallback`(GET/HEAD のみ)ではなく `not_found` に渡すようにした。**この出力には 67c1ba6 以降の RPoem が要る。**
+- **Mojolicious の `$c->req->json->{k}`**: Content-Type に関係なく本文を JSON として読む(multipart は undef、JSON のオブジェクトでなければ undef)。`$c->param` などの入力は、これまでどおり Content-Type で読む。本文は一度だけ読む。
+- 実測(WSL、RPoem 67c1ba6 でビルド): `POST /nope`→404 `{"error":"no such page"}`(以前はルーターの `{"error":"not found"}`)。`/nope`・`/items/abc` も同じ。Mojolicious の `/hi` は、JSON 本文なら Content-Type が `application/json` でも `text/plain` でも `hi Al`、form 本文は `hi `。既存の見本も再確認した。pytest 159件成功。
+- 調査(出典): Mojo::Message::Request https://metacpan.org/release/SRI/Mojolicious-9.31/view/lib/Mojo/Message/Request.pm 、解説 https://mojoauth.com/dev-guides/parse-and-generate-json-with-mojolicious (正しくない JSON は undef)。採否: Content-Type を見ない動きは Mojo::Message の `json` が本文をそのまま解析する作りに基づく判断で、資料によって説明が違う点は記録だけにした。
+
+**English**
+- **`Router::not_found` added to RPoem** (RPoem 67c1ba6): handles requests of any method whose path matches no route; a path that exists under another method still gets the router's 405. 17 router tests pass.
+- 2RPoRea now passes Flask's `@app.errorhandler(404)` to `not_found` instead of `fallback` (GET/HEAD only). **This output needs RPoem 67c1ba6 or later.**
+- **Mojolicious `$c->req->json->{k}`**: the body is read as JSON whatever the Content-Type (multipart gives undef, and so does a body that is not a JSON object). Inputs such as `$c->param` are still read by Content-Type. The body is read once.
+- Measured (WSL, built with RPoem 67c1ba6): `POST /nope` -> 404 `{"error":"no such page"}` (previously the router's `{"error":"not found"}`); `/nope` and `/items/abc` give the same. Mojolicious `/hi` gives `hi Al` for a JSON body with either `application/json` or `text/plain`, and `hi ` for a form body. The existing samples were rechecked. 159 pytest tests pass.
+- Research (sources): Mojo::Message::Request and a JSON explainer (invalid JSON gives undef), URLs in the Japanese section above. Decision: ignoring the Content-Type is a judgement based on Mojo::Message's `json` parsing the body as is; the sources disagree, which is recorded only.

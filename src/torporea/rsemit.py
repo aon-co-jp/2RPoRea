@@ -37,9 +37,10 @@ class Emitter:
         return "h_%s.clone()" % n.replace("-", "_")
 
     def _jq(self, n):
-        # Mojolicious $c->req->json->{k}: only a JSON body counts (undef otherwise)
+        # Mojolicious $c->req->json->{k}: the body parsed as JSON whatever the Content-Type
+        # (Mojo::Message::json decodes the body; a body that is not a JSON object gives undef)
         self.uses_q = self.uses_jct = True
-        return "(if jct { input.get(%s).cloned() } else { None })" % rs(n)
+        return "mj.as_ref().and_then(|m| m.get(%s)).cloned()" % rs(n)
 
     def _b(self, kind, n):
         """Body value as Option<serde_json::Value>: form (urlencoded) or JSON object."""
@@ -195,6 +196,19 @@ def _err(status, msg, hs=()):
     return "{ let mut r = %s; %s return r; }" % (r, sets)
 
 
+# Reads the body once: `input` as read_input() builds it (query, then a JSON or urlencoded body by Content-Type)
+# and `mj`, the body as a JSON object regardless of the Content-Type (for $c->req->json).
+_MOJO_BODY = (
+    "let jct = req.headers().get(\"content-type\").and_then(|v| v.to_str().ok()).unwrap_or(\"\").to_ascii_lowercase(); "
+    "let mut input: std::collections::HashMap<String, serde_json::Value> = hyper_compat::query_params(&req).into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect(); "
+    "let mbody = { use http_body_util::BodyExt; http_body_util::Limited::new(req.into_body(), 1 << 20).collect().await.map(|c| c.to_bytes()).unwrap_or_default() }; "
+    "let mj: Option<serde_json::Map<String, serde_json::Value>> = if jct.starts_with(\"multipart/\") { None } else { match serde_json::from_slice::<serde_json::Value>(&mbody) { Ok(serde_json::Value::Object(m)) => Some(m), _ => None } }; "
+    "if jct.starts_with(\"application/json\") { if let Some(m) = &mj { for (k, v) in m { input.insert(k.clone(), v.clone()); } } } "
+    "else if jct.starts_with(\"application/x-www-form-urlencoded\") { for kv in String::from_utf8_lossy(&mbody).split('&').filter(|kv| !kv.is_empty()) { let (k, v) = kv.split_once('=').unwrap_or((kv, \"\")); input.insert(form_decode(k), serde_json::Value::String(form_decode(v))); } } "
+    "let _ = (&input, &mj);"
+)
+
+
 def _tree(e, node):
     if node[0] == "jguard":
         e.body.add("json")
@@ -243,7 +257,7 @@ def response(kind, v=None, status=200, int_params=(), src="query", none_text="No
         pre.insert(0, "let h_%s: Option<String> = req.headers().get(%s).and_then(|v| v.to_str().ok()).map(|s| s.to_string());" % (n.replace("-", "_"), rs(n)))
     if e.uses_jct:
         # read the content type before read_input() takes the request
-        pre.insert(0, "let jct = req.headers().get(\"content-type\").and_then(|v| v.to_str().ok()).unwrap_or(\"\").to_ascii_lowercase().starts_with(\"application/json\"); let input = read_input(req).await;")
+        pre.insert(0, _MOJO_BODY)
         return ("raw", " ".join(pre + [body]), False)
     if e.hdrs and e.uses_q and src == "input":
         # headers were read above; take the body only after them

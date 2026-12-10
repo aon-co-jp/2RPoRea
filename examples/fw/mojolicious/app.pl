@@ -29,4 +29,16 @@ group {
   under '/secret' => sub ($c) { return $c->session('ok') };
   get '/data' => sub ($c) { $c->render(text => 'secret') };
 };
+group {
+  under '/vip' => sub ($c) {
+    return 1 if $c->req->headers->header('X-Token') eq 't1';
+    $c->render(json => {error => 'denied'}, status => 401);
+    return undef;
+  };
+  get '/hello' => sub ($c) { $c->render(text => 'vip ' . $c->param('who')) };
+};
+group {
+  under '/key' => sub ($c) { return 1 unless $c->param('k') ne 'ok'; return; };
+  get '/x' => sub ($c) { $c->render(text => 'key ok') };
+};
 app->start;

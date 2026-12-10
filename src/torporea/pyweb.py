@@ -26,6 +26,8 @@ from . import rsemit
 from .php import render_main
 
 _METHODS = ("get", "post", "put", "patch", "delete")
+NOT_PORTED = []  # notes for MIGRATION.md: code that does not change responses and is not ported
+EXC_BASES = {}  # project exception class -> its (single) base class name
 NOT_FOUND = [None]  # Flask app-level 404 handler as a response tree (None: none / not translatable)
 TREES = {}  # (METHOD, path, file) -> (response tree, int params), filled by routes() for reaxt_bridge
 
@@ -286,6 +288,16 @@ class _Fn:
         raise _No("condition")
 
     def final(self, last):
+        if isinstance(last, ast.Raise) and last.exc is not None and last.cause is None:
+            # raise X / raise X('msg'): Werkzeug HTTP exceptions are abort(N); others go to errorhandler(X)
+            ex = last.exc.func if isinstance(last.exc, ast.Call) else last.exc
+            name = ex.id if isinstance(ex, ast.Name) else ex.attr if isinstance(ex, ast.Attribute) else None
+            if name in _HTTP_EXC:
+                code = _HTTP_EXC[name]
+                return ("abort", _REASON.get(code, "Error"), code, [])
+            if name and re.fullmatch(r"[A-Z]\w*", name):
+                return ("raise", name)
+            raise _No("raise")
         if isinstance(last, ast.Expr) and isinstance(last.value, ast.Call):
             return self.abort(last.value)
         if not isinstance(last, ast.Return) or last.value is None:
@@ -344,6 +356,8 @@ class _Fn:
         return ("abort", msg, code, [])
 
 
+_HTTP_EXC = {"BadRequest": 400, "Unauthorized": 401, "Forbidden": 403, "NotFound": 404, "MethodNotAllowed": 405,
+             "Conflict": 409, "Gone": 410, "UnprocessableEntity": 422, "InternalServerError": 500, "ServiceUnavailable": 503}
 _REASON = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
            409: "Conflict", 410: "Gone", 418: "I'm a teapot", 422: "Unprocessable Entity", 500: "Internal Server Error", 503: "Service Unavailable"}
 
@@ -472,8 +486,29 @@ def _handle_errors(node, handlers, fw):
         return ("if", node[1], _handle_errors(node[2], handlers, fw), _handle_errors(node[3], handlers, fw))
     if node[0] == "jguard":
         return ("jguard", node[1], _handle_errors(node[2], handlers, fw)) + tuple(node[3:])
-    if node[0] == "abort" and node[2] in handlers:
-        h = handlers[node[2]]
+    h = None
+    if node[0] == "abort":
+        # Flask looks up the status code, then the exception class (Werkzeug's NotFound, ..., HTTPException)
+        h = handlers.get(node[2]) or handlers.get({v: k for k, v in _HTTP_EXC.items()}.get(node[2])) \
+            or handlers.get("HTTPException") or handlers.get("Exception")  # a generic handler also gets HTTP errors
+    elif node[0] == "raise":
+        # walk the class's bases as declared in the project; Flask picks the nearest handled class
+        name, seen = node[1], set()
+        while name and name not in seen and handlers.get(name) is None:
+            seen.add(name)
+            name = EXC_BASES.get(name)
+        h = handlers.get(name) if name else None
+        if h is None:
+            if node[1] not in EXC_BASES:
+                # a builtin (ValueError, KeyError, ...): its base classes are not modelled here
+                others = [k for k in handlers if isinstance(k, str) and k not in ("Exception", "HTTPException") and k not in _HTTP_EXC
+                          and k not in EXC_BASES]
+                if others:
+                    raise _No("raise %s: may match a handler for a base class (%s)" % (node[1], ", ".join(others)))
+            h = handlers.get("Exception")
+        if h is None:
+            return ("abort", "Internal Server Error", 500, [])  # unhandled exception: Flask answers 500
+    if h is not None:
         try:
             fx = _Fn([], [], fw)
             return fx.body(list(h.body))
@@ -499,8 +534,7 @@ def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
                 node_ = _splice(_hook_tree(h, fw), node_)
             except _No as e:
                 raise _No("before_request hook %s: %s" % (h.name, e))
-        if errors:
-            node_ = _handle_errors(node_, errors, fw)
+        node_ = _handle_errors(node_, errors or {}, fw)
         added = []
         for kind, h in reversed([x for x in hooks if x[0] == "after"]):  # Flask runs after_request in reverse order
             try:
@@ -590,6 +624,26 @@ def routes(root: str) -> list:
                         hooks.setdefault(owner, []).append((d.args[0].value.split("_")[0], node))
     app_hooks = [h for o, hs in hooks.items() if o not in bp_names and fw_of.get(o) == "flask" for h in hs]
 
+    NOT_PORTED.clear()
+    for rel, fw, tree in files:
+        if fw != "flask":
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    if isinstance(d, ast.Attribute) and d.attr in ("teardown_request", "teardown_appcontext"):
+                        body = [s for s in node.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+                        if all(isinstance(s, ast.Pass) for s in body):
+                            continue  # nothing to do
+                        # runs after the response is built and cannot change it (Flask ignores its return value);
+                        # its side effects (closing DB sessions, logging, ...) need a hand port
+                        NOT_PORTED.append("`@%s` `%s` (%s, line %d): side effects only, not ported; the responses are unchanged"
+                                          % (d.attr, node.name, rel, node.lineno))
+    EXC_BASES.clear()
+    for _, fw, tree in files:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ClassDef) and len(node.bases) == 1 and _name(node.bases[0]):
+                EXC_BASES[node.name] = _name(node.bases[0])
     errs = {}  # owner -> {status: handler}; app_errorhandler / app-level handlers apply everywhere
     for _, fw, tree in files:
         if fw != "flask":
@@ -598,10 +652,13 @@ def routes(root: str) -> list:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for d in node.decorator_list:
                     if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in ("errorhandler", "app_errorhandler") \
-                            and isinstance(d.func.value, ast.Name) and len(d.args) == 1 and isinstance(d.args[0], ast.Constant) \
-                            and type(d.args[0].value) is int:
+                            and isinstance(d.func.value, ast.Name) and len(d.args) == 1:
+                        a = d.args[0]
+                        key = a.value if isinstance(a, ast.Constant) and type(a.value) is int else _name(a)
+                        if key is None:
+                            continue
                         o = None if d.func.attr == "app_errorhandler" or d.func.value.id not in bp_names else d.func.value.id
-                        errs.setdefault(o, {})[d.args[0].value] = node
+                        errs.setdefault(o, {})[key] = node
 
     def errors_for(owner):
         e = dict(errs.get(None, {}))
@@ -686,4 +743,5 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     done = sum(1 for r in rts if r[3] is not None)
     return {"routes": len(rts), "translated": done, "todo": len(rts) - done,
             "patch": sum(1 for r in rts if r[0] == "PATCH"),
-            "untranslated": [(r[0], r[1], r[4], r[6]) for r in rts if r[3] is None]}
+            "untranslated": [(r[0], r[1], r[4], r[6]) for r in rts if r[3] is None],
+            "not_ported": list(NOT_PORTED)}

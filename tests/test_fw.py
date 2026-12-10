@@ -216,3 +216,16 @@ def test_flask_404_handler_as_fallback(tmp_path):
     pw.write(os.path.join(EX, "flask"), str(tmp_path), rpoem_path="F:/RPoem")
     main = (tmp_path / "src" / "main.rs").read_text(encoding="utf-8")
     assert ".fallback(h" in main and "no such page" in main and "__rporea_not_found__" not in main
+
+
+def test_flask_exception_class_handlers():
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    b = rs[("GET", "/buy/:n")][1]
+    assert "from_u16(409)" in b and 'shop' in b and "Internal Server Error" in b
+
+
+def test_flask_teardown_listed(tmp_path):
+    out = tmp_path / "o"
+    assert run(os.path.join(EX, "flask"), str(out), rpoem_path="F:/RPoem") == 0
+    mig = (out / "MIGRATION.md").read_text(encoding="utf-8")
+    assert "## Not ported" in mig and "close_db" in mig

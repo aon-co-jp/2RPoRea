@@ -241,6 +241,61 @@ def translate(body: str, params: list, serializer: bool = False):
         return None
 
 
+_UNDER = re.compile(r"^\s*under\s*(?:\(\s*)?(['\"])(.*?)\1\s*(=>\s*sub\b)?", re.M)
+_PREFIX_BLOCK = re.compile(r"^\s*prefix\s+(['\"])(.*?)\1\s*=>\s*sub\s*\{", re.M)
+_PREFIX_STMT = re.compile(r"^\s*prefix\s+(?:(['\"])(.*?)\1|undef)\s*;", re.M)
+_GROUP = re.compile(r"^\s*group\s*\{", re.M)
+
+
+def _scopes(t: str) -> list:
+    """[(start, end, prefix, gated)] in source order.
+
+    Mojolicious::Lite: `under '/p';` applies to the rest of the enclosing `group { ... }` (or the file);
+    `under '/p' => sub {...}` is a gate, so routes behind it are marked gated. Dancer: `prefix '/p' => sub { ... };`
+    applies inside the block, `prefix '/p';` until the next `prefix` statement (`prefix undef;` resets)."""
+    groups = []
+    for g in _GROUP.finditer(t):
+        e = _balanced(t, g.end() - 1)
+        groups.append((g.start(), e or len(t)))
+
+    def enclosing(pos):
+        inner = [g for g in groups if g[0] < pos < g[1]]
+        return min(inner, key=lambda g: g[1] - g[0]) if inner else (0, len(t))
+
+    out = []
+    for u in _UNDER.finditer(t):
+        g = enclosing(u.start())
+        out.append((u.start(), g[1], u.group(2), bool(u.group(3))))
+    for b in _PREFIX_BLOCK.finditer(t):
+        e = _balanced(t, b.end() - 1)
+        out.append((b.start(), e or len(t), b.group(2), False))
+    stmts = list(_PREFIX_STMT.finditer(t))
+    for i, s in enumerate(stmts):
+        end = stmts[i + 1].start() if i + 1 < len(stmts) else len(t)
+        if s.group(2):
+            out.append((s.start(), end, s.group(2), False))
+    return sorted(out)
+
+
+def _prefix_at(scopes, pos):
+    """Nested prefixes join outer to inner; within one level the latest `under` wins (Mojolicious semantics)."""
+    act = [s for s in scopes if s[0] < pos < s[1]]
+    pre, gated, last_end = "", False, None
+    for s in act:
+        if last_end is not None and s[1] == last_end:
+            pre = pre[: len(pre) - len(prev)]  # a later `under` at the same level replaces the earlier one
+        pre += s[2].rstrip("/")
+        gated = gated or s[3]
+        prev, last_end = s[2].rstrip("/"), s[1]
+    return pre, gated
+
+
+def _join(prefix, path):
+    if not prefix:
+        return path
+    return prefix + ("" if path == "/" else path) if path.startswith("/") else prefix + "/" + path
+
+
 def routes(root: str) -> list:
     out = []
     for d, dirs, files in os.walk(root):
@@ -255,14 +310,17 @@ def routes(root: str) -> list:
             t = re.sub(r"(?ms)^=\w+.*?^=cut\s*$", "", t)  # POD
             rel = os.path.relpath(p, root).replace("\\", "/")
             ser = bool(re.search(r"^\s*set\s+serializer\s*=>\s*['\"]JSON['\"]", t, re.M))
+            scopes = _scopes(t)
             for m in _ROUTE.finditer(t):
                 meth = {"del": "DELETE", "any": "ANY"}.get(m.group(1), m.group(1).upper())
-                path = re.sub(r"<(\w+)>", r":\1", m.group(3))
+                pre, gated = _prefix_at(scopes, m.start())
+                path = re.sub(r"<(\w+)>", r":\1", _join(pre, m.group(3)))
                 path = re.sub(r"[:*](\w+)", r":\1", path)
                 params = re.findall(r":(\w+)", path)
                 e = _balanced(t, m.end() - 1)
                 _LAST[0] = None
-                tr = translate(t[m.end():e - 1], params, ser) if e else None
+                # an `under` with a callback is a gate (auth etc.); routes behind it are not translated
+                tr = translate(t[m.end():e - 1], params, ser) if e and not gated else None
                 node = _LAST[0] if tr is not None else None
                 for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
                     if node is not None:

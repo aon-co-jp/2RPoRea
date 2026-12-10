@@ -73,7 +73,8 @@ class _Gen:
                 out.append("s.push_str(&i.%s);" % self._field(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
-            elif k == "query":
+            elif k in ("query", "form"):
+                # a form field arrives as one more Option<String> input field (Connect sends one JSON object)
                 n, d = v
                 out.append("s.push_str(%s.as_deref().unwrap_or(%s));" % (self.q(n), rs(self.none_text if d is None else d)))
             else:
@@ -103,8 +104,8 @@ class _Gen:
             return "String", self.string(v[1])
         if k == "int":
             return "i64", self.int_(v[1])
-        if k == "qopt":
-            return "Option<String>", "%s.clone()" % self.q(v[1])
+        if k == "qopt" or (k == "bval" and v[1] == "form"):
+            return "Option<String>", "%s.clone()" % self.q(v[1] if k == "qopt" else v[2])
         if k == "list":
             if not v[1]:
                 raise _No("empty array")
@@ -138,8 +139,8 @@ class _Gen:
         if k == "truthy":
             if v[0] == "int":
                 return "(%s != 0)" % self.int_(v[1])
-            if v[0] == "qopt":
-                return "%s.as_deref().is_some_and(|t| !t.is_empty())" % self.q(v[1])
+            if v[0] == "qopt" or (v[0] == "bval" and v[1] == "form"):
+                return "%s.as_deref().is_some_and(|t| !t.is_empty())" % self.q(v[1] if v[0] == "qopt" else v[2])
             if v[0] == "str":
                 return "!%s.is_empty()" % self.string(v[1])
             raise _No("truthy")

@@ -383,3 +383,19 @@
 - **(d)** Flask Blueprints (`Blueprint(url_prefix=)`; `register_blueprint(url_prefix=)` wins; matched by name across files) and `MethodView` (`add_url_rule(view_func=X.as_view(..))`) are supported.
 - **Measured (WSL Ubuntu-24.04)**: all four Reaxt outputs built and were checked with Connect calls: Flask `GetItemsByItemId {"item_id":"7"}` -> `{"id":7,"next":8,"q":null}`, `"abc"` -> 404, `GetGreet {}` -> 400 `name required`, `admin` -> 403, `Bo` -> `"Hi Bo"`, `DeleteApiNotesByNoteId` -> 204, `GetGone` -> 410, `GetDb` -> 501; Perl `GetItemsById` -> `{"id":"7","q":null}`. RPoem: `/api/ping` -> `{"pong":true}`, `/api/notes/5?mode=x` -> `{"id":5,"mode":"x"}`, `/old/ping` -> 404, Bottle `api/echo` with a form body -> 500, Mojolicious -> `{"n":null}`. 147 pytest tests pass.
 - **Open**: request bodies in Reaxt actions, Bottle `mount`/`merge`, Flask `before_request` and similar hooks.
+
+## 2026-12-10 Perl の under/group・Dancer の prefix、Reaxt の form 入力 / Perl under/group, Dancer prefix, form input in Reaxt
+
+**日本語**
+- **Mojolicious::Lite**: `under '/p';` を、囲む `group { ... }`(無ければファイルの残り)の経路の前に付ける。同じ階層で後の `under` は前を置き換え、入れ子は外から順につなぐ。`under '/p' => sub {...}` は認証などの関所なので、その後ろの経路は訳さず 501 にする。
+- **Dancer**: `prefix '/p' => sub { ... };` はブロックの中、`prefix '/p';` は次の `prefix` まで(`prefix undef;` で解除)。
+- **Reaxt の form 入力**: Flask・Bottle・Mojolicious の form の値(`request.form.get`・`request.forms.get`・`$c->param`)を、アクションの入力の `Option<String>` フィールドとして受ける。JSON 本文の値は型が決まらないので 501 のまま。
+- **実測(WSL Ubuntu-24.04)**: RPoem では Mojolicious の `/admin`→`admin home`、`/admin/users/7`→`{"user":"7"}`、関所の後ろの `/secret/data`→501。Dancer の `/v/info`→`{"scope":"v"}`、`/w/ping`→`w-pong`、`/after`→`after`。Reaxt の `Form` は `{}`→`untitled`(Flask・Bottle)/`null`(Mojolicious)、`{"title":"T1"}`→`T1`。既存の見本の経路も再確認した。pytest 148件成功。
+- **未了**: Reaxt での JSON 本文、Bottle の `mount`/`merge`、Flask の `before_request` などのフック、Mojolicious の `under` の関所の中身の変換。
+
+**English**
+- **Mojolicious::Lite**: `under '/p';` prefixes the routes in the enclosing `group { ... }` (or the rest of the file). A later `under` at the same level replaces the earlier one; nested levels join from the outside in. `under '/p' => sub {...}` is a gate (authentication and the like), so routes behind it are not translated and answer 501.
+- **Dancer**: `prefix '/p' => sub { ... };` applies inside the block, and `prefix '/p';` applies until the next `prefix` (`prefix undef;` resets).
+- **Form input in Reaxt**: form values in Flask, Bottle and Mojolicious (`request.form.get`, `request.forms.get`, `$c->param`) are received as `Option<String>` fields of the action input. JSON body values have no fixed type, so they stay 501.
+- **Measured (WSL Ubuntu-24.04)**: RPoem: Mojolicious `/admin` -> `admin home`, `/admin/users/7` -> `{"user":"7"}`, `/secret/data` behind the gate -> 501; Dancer `/v/info` -> `{"scope":"v"}`, `/w/ping` -> `w-pong`, `/after` -> `after`. Reaxt `Form`: `{}` -> `untitled` (Flask, Bottle) / `null` (Mojolicious); `{"title":"T1"}` -> `T1`. The existing sample routes were rechecked. 148 pytest tests pass.
+- **Open**: JSON bodies in Reaxt, Bottle `mount`/`merge`, Flask hooks such as `before_request`, translating the body of a Mojolicious `under` gate.

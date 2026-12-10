@@ -1179,3 +1179,15 @@
 - The 415 (`get_json()`), 500 (Bottle JSON) and int-converter 404 responses now carry `after_request` headers too (as in Flask).
 - Measured (WSL): `/items/abc` 404, `/items/7` 200 and a form-body `POST /api/data` with a token (415) all carry `x-app: flask-sample`. The existing samples were rechecked. 151 pytest tests pass.
 - Open: JSON bodies in Reaxt; translating the body of a Mojolicious `under` gate (sub).
+
+## 2026-12-10 Mojolicious の under の関所の中身を変換 / Mojolicious under gate bodies translated
+
+**日本語**
+- `under '/p' => sub ($c) { ... }` の中身が次の形なら訳す: `return 1;`、または `return 1 if|unless 条件;`(条件は `$c->param('k')` か `$c->req->headers->header('X')` と文字列の `eq`/`ne`)のあと、任意で `$c->render(...)` を1つ、最後に `return undef;`(`return;`・`return 0;` も可)。条件を満たせば経路へ進み、満たさなければ render の応答、render が無ければ 404。それ以外の関所(`session` など)は従来どおり 501。
+- 実測(WSL): `/vip/hello` はトークンなしで 401 `{"error":"denied"}`、`X-Token: t1` で `vip Al`、`/key/x` は `k` なしで 404、`?k=ok` で `key ok`。既存の見本も再確認した。pytest 152件成功。
+- 差: 関所の 404 の本文は `Not Found`(Mojolicious は not_found の HTML ページ)。関所で `stash` に値を入れる形、2重の関所は未対応。ヘッダーを読む関所の後ろの経路は Reaxt 側では 501。
+
+**English**
+- The body of `under '/p' => sub ($c) { ... }` is translated when it is `return 1;`, or `return 1 if|unless COND;` (COND compares `$c->param('k')` or `$c->req->headers->header('X')` with a string via `eq`/`ne`), optionally one `$c->render(...)`, and a final `return undef;` (`return;` and `return 0;` also work). When the condition holds the route runs; otherwise the rendered response, or 404 without a render. Other gates (such as `session`) stay 501.
+- Measured (WSL): `/vip/hello` gives 401 `{"error":"denied"}` without a token and `vip Al` with `X-Token: t1`; `/key/x` gives 404 without `k` and `key ok` with `?k=ok`. The existing samples were rechecked. 152 pytest tests pass.
+- Differences: the gate's 404 body is `Not Found` (Mojolicious renders its not_found HTML page). Gates that put values in the `stash`, and two gates in a row, are not handled. Routes behind a header-reading gate are 501 on the Reaxt side.

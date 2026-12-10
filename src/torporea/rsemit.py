@@ -241,4 +241,8 @@ def response(kind, v=None, status=200, int_params=(), src="query", none_text="No
         # read the content type before read_input() takes the request
         pre.insert(0, "let jct = req.headers().get(\"content-type\").and_then(|v| v.to_str().ok()).unwrap_or(\"\").to_ascii_lowercase().starts_with(\"application/json\"); let input = read_input(req).await;")
         return ("raw", " ".join(pre + [body]), False)
+    if e.hdrs and e.uses_q and src == "input":
+        # headers were read above; take the body only after them
+        i = len(e.hdrs)
+        return ("raw", " ".join(pre[:i] + ["let input = read_input(req).await;"] + pre[i:] + [body]), False)
     return ("raw", " ".join(pre + [body]), e.uses_q and src == "input")

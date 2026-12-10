@@ -172,3 +172,12 @@ def test_after_request_on_error_responses():
     rs = _by(pyweb.routes(os.path.join(EX, "flask")))
     item = rs[("GET", "/items/:item_id")][1]
     assert item.count('"x-app"') >= 3  # the int-converter 404s and the success response
+
+
+def test_mojo_under_gate_body():
+    from torporea import perl
+    rs = {(r[0], r[1]): r for r in perl.routes(os.path.join(EX, "mojolicious"))}
+    vip = rs[("GET", "/vip/hello")][3][1]
+    assert "h_x_token" in vip and "from_u16(401)" in vip
+    assert rs[("GET", "/key/x")][3] is not None and "404" in rs[("GET", "/key/x")][3][1]
+    assert rs[("GET", "/secret/data")][3] is None  # session() in the gate is not translated

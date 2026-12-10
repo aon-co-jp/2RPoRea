@@ -241,10 +241,61 @@ def translate(body: str, params: list, serializer: bool = False):
         return None
 
 
-_UNDER = re.compile(r"^\s*under\s*(?:\(\s*)?(['\"])(.*?)\1\s*(=>\s*sub\b)?", re.M)
+_UNDER = re.compile(r"^\s*under\s*(?:\(\s*)?(['\"])(.*?)\1\s*(=>\s*sub\b\s*(?:\([^)]*\)\s*)?\{)?", re.M)
 _PREFIX_BLOCK = re.compile(r"^\s*prefix\s+(['\"])(.*?)\1\s*=>\s*sub\s*\{", re.M)
 _PREFIX_STMT = re.compile(r"^\s*prefix\s+(?:(['\"])(.*?)\1|undef)\s*;", re.M)
 _GROUP = re.compile(r"^\s*group\s*\{", re.M)
+
+
+_HDR = re.compile(r"""\$\w+->req->headers->header\(\s*['"]([A-Za-z0-9-]+)['"]\s*\)""")
+
+
+def _gate_cond(s, params):
+    """`A eq 'lit'` / `A ne 'lit'` with A a param or request header (undef never equals a string)."""
+    m = re.fullmatch(r"(.+?)\s+(eq|ne)\s+('(?:[^'\\])*'|\"(?:[^\"\\$@])*\")", s.strip(), re.S)
+    if not m:
+        return None
+    a, lit = m.group(1).strip(), _unquote(m.group(3))
+    h = _HDR.fullmatch(a)
+    if h:
+        v = ("hopt", h.group(1).lower())
+    else:
+        p = _P(a, params, {})
+        v = p.literal()
+        if not p.done() or v[0] != "qopt":
+            return None
+    return (m.group(2), v, lit)
+
+
+def _gate(body, params, route):
+    """Mojolicious `under '/p' => sub ($c) { return 1 if COND; [$c->render(...);] return undef; }`.
+    A true return lets the route run; otherwise the rendered response, or 404 (Mojolicious's not_found)."""
+    b = re.sub(r"(?m)#.*$", "", body)
+    b = re.sub(r"^\s*my\s*\(?\s*\$\w+\s*\)?\s*=\s*(?:shift|@_)\s*;", "", b).strip()
+    st = _split(b)
+    if st == ["return 1"]:
+        return route
+    if len(st) not in (2, 3):
+        return None
+    m = re.fullmatch(r"return\s+1\s+(if|unless)\s+(.+)", st[0], re.S)
+    if not m or not re.fullmatch(r"return(?:\s+(?:undef|0|''|\"\"))?|return\s*\(\s*\)", st[-1]):
+        return None
+    c = _gate_cond(m.group(2), params)
+    if c is None:
+        return None
+    if m.group(1) == "unless":
+        c = ("not", c)
+    if len(st) == 3:
+        _LAST[0] = None
+        try:
+            if _last(st[1], params, {}) is None:
+                return None
+        except (_Unsupported, UnicodeError, ValueError):
+            return None
+        deny = _LAST[0]
+    else:
+        deny = ("text", [("lit", "Not Found")], 404, [])
+    return ("if", c, route, deny)
 
 
 def _scopes(t: str) -> list:
@@ -265,7 +316,11 @@ def _scopes(t: str) -> list:
     out = []
     for u in _UNDER.finditer(t):
         g = enclosing(u.start())
-        out.append((u.start(), g[1], u.group(2), bool(u.group(3))))
+        gate = False
+        if u.group(3):
+            e = _balanced(t, u.end() - 1)
+            gate = t[u.end():e - 1] if e else True
+        out.append((u.start(), g[1], u.group(2), gate))
     for b in _PREFIX_BLOCK.finditer(t):
         e = _balanced(t, b.end() - 1)
         out.append((b.start(), e or len(t), b.group(2), False))
@@ -285,7 +340,8 @@ def _prefix_at(scopes, pos):
         if last_end is not None and s[1] == last_end:
             pre = pre[: len(pre) - len(prev)]  # a later `under` at the same level replaces the earlier one
         pre += s[2].rstrip("/")
-        gated = gated or s[3]
+        if s[3]:
+            gated = s[3] if gated is False else True  # two gates in a row are not translated
         prev, last_end = s[2].rstrip("/"), s[1]
     return pre, gated
 
@@ -320,8 +376,11 @@ def routes(root: str) -> list:
                 e = _balanced(t, m.end() - 1)
                 _LAST[0] = None
                 # an `under` with a callback is a gate (auth etc.); routes behind it are not translated
-                tr = translate(t[m.end():e - 1], params, ser) if e and not gated else None
+                tr = translate(t[m.end():e - 1], params, ser) if e and gated is not True else None
                 node = _LAST[0] if tr is not None else None
+                if tr is not None and isinstance(gated, str):
+                    node = _gate(gated, params, node)
+                    tr = rsemit.response("tree", node, 200, (), "input", "") if node is not None else None
                 for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
                     if node is not None:
                         NODES[(mm, path, rel)] = node

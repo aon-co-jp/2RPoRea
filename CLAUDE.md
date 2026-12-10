@@ -583,3 +583,17 @@
 - **Mojolicious `$c->req->json->{k}`**: the body is read as JSON whatever the Content-Type (multipart gives undef, and so does a body that is not a JSON object). Inputs such as `$c->param` are still read by Content-Type. The body is read once.
 - Measured (WSL, built with RPoem 67c1ba6): `POST /nope` -> 404 `{"error":"no such page"}` (previously the router's `{"error":"not found"}`); `/nope` and `/items/abc` give the same. Mojolicious `/hi` gives `hi Al` for a JSON body with either `application/json` or `text/plain`, and `hi ` for a form body. The existing samples were rechecked. 159 pytest tests pass.
 - Research (sources): Mojo::Message::Request and a JSON explainer (invalid JSON gives undef), URLs in the Japanese section above. Decision: ignoring the Content-Type is a judgement based on Mojo::Message's `json` parsing the body as is; the sources disagree, which is recorded only.
+
+## 2026-12-11 返すだけの JSON 値を Reaxt で受ける / Echo-only JSON values in Reaxt
+
+**日本語**
+- **Reaxt に `impl Wire for LightValue` を追加**(Reaxt ba2ab20): どんな JSON 値もそのまま受けて返す(GraphQL では `JSON` スカラー)。試験成功。
+- 2RPoRea は、型が決まらない JSON 本文の値(返すだけ・真偽を見るだけ)を、これまでの 501 ではなく `Option<reaxt_actions::LightValue>` の入力として受ける。真偽は Python と同じ(null・false・0・""・[]・{} が偽)。整数と文字列の両方として使う値は、これまでどおり 501。**この出力には ba2ab20 以降の Reaxt が要る。**
+- 実測(WSL、Reaxt ba2ab20 でビルド): Flask の `ApiEcho` は `{"n":5,"msg":"hi"}`→`{"msg":"hi","n":5}`、`{"n":[1,{"a":true}]}`→そのまま返し `msg` は null、`{"n":0}`・`{"n":""}`・`{}`→422。既存の Reaxt の呼び出しも再確認した(30件 200)。pytest 159件成功。
+- 調査: Reaxt の Wire 型の一覧(`reaxt-actions/src/lib.rs`)に汎用の JSON 値が無いことを確かめ、RJSON の `LightValue`(既に `pub use` 済み)を使った。採否: `serde_json::Value` は Reaxt が依存しないため使わない。Mojolicious の返すだけの値(`jqopt`)は、まだ 501。
+
+**English**
+- **`impl Wire for LightValue` added to Reaxt** (Reaxt ba2ab20): any JSON value is received and returned as is (a `JSON` scalar in GraphQL). Test passes.
+- 2RPoRea now receives JSON body values of unknown type (only echoed or tested for truth) as `Option<reaxt_actions::LightValue>` inputs instead of answering 501. Truthiness follows Python (null, false, 0, "", [] and {} are false). A value used as both an int and a string is still 501. **This output needs Reaxt ba2ab20 or later.**
+- Measured (WSL, built with Reaxt ba2ab20): Flask `ApiEcho` gives `{"msg":"hi","n":5}` for `{"n":5,"msg":"hi"}`, echoes `{"n":[1,{"a":true}]}` with `msg` null, and gives 422 for `{"n":0}`, `{"n":""}` and `{}`. The existing Reaxt calls were rechecked (30 x 200). 159 pytest tests pass.
+- Research: confirmed that Reaxt's Wire types (`reaxt-actions/src/lib.rs`) had no generic JSON value, and used RJSON's `LightValue` (already re-exported). Decision: `serde_json::Value` is not used because Reaxt does not depend on it. Mojolicious echo-only values (`jqopt`) are still 501.

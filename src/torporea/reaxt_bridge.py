@@ -37,6 +37,8 @@ class _Gen:
         self.mn, self.params, self.ints, self.none_text = mn, params, ints, none_text
         self.query = []
         self.defs = []
+        self.jconf = set()  # JSON keys used as two types (501)
+        self.jorder = []  # JSON keys typed LightValue on first use
         self.jtype = {}  # JSON body key -> "i64" | "String" (decided by how the handler uses it)
 
     def _field(self, n):
@@ -59,8 +61,11 @@ class _Gen:
         if n in self.query:
             raise _No("JSON key clashes with a query/form field")
         if n not in self.jtype:
-            # only echoed or tested for truth: the original accepts any JSON type here, a typed input cannot
-            raise _No("JSON value of unknown type")
+            if n in self.jconf:
+                raise _No("JSON value used as two types")
+            # only echoed or tested for truth: the original accepts any JSON type, so pass the value through as is
+            self.jtype[n] = LV
+            self.jorder.append(n)
         return "i.%s" % n
 
     def int_(self, x):
@@ -169,6 +174,8 @@ class _Gen:
                 return "!%s.is_empty()" % self.string(v[1])
             if v[0] == "bval" and v[1] == "json":
                 e = self.j(v[2])
+                if self.jtype[v[2]] == LV:
+                    return "%s.as_ref().is_some_and(|v| { use reaxt_actions::LightValue as V; match v { V::Null => false, V::Bool(b) => *b, V::Number(n) => *n != 0.0, V::Str(s) => !s.is_empty(), V::Array(a) => !a.is_empty(), V::Object(o) => !o.is_empty() } })" % e
                 return ("%s.is_some_and(|n| n != 0)" if self.jtype[v[2]] == "i64" else "%s.as_deref().is_some_and(|t| !t.is_empty())") % e
             raise _No("truthy")
         lit = c[2]
@@ -198,6 +205,9 @@ def _lift(x):
     if isinstance(x, list):
         return ("list", [_lift(v) for v in x])
     return ("lit", x)
+
+
+LV = "reaxt_actions::LightValue"
 
 
 def _json_types(node, out):
@@ -261,6 +271,8 @@ def emit_tree(mn, path, node, ints, none_text):
         for n, ty in _json_types(node, {}).items():
             if ty:
                 g.jtype[g._field(n)] = ty
+            else:
+                g.jconf.add(g._field(n))
         oks = [l for l in _leaves(node) if l[0] != "abort" and l[2] < 400]
         statuses = {l[2] for l in oks} or {200}
         if any(not 200 <= s < 300 for s in statuses):

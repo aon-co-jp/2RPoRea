@@ -112,7 +112,7 @@ def test_reaxt_actions(tmp_path):
     # form fields become Option<String> inputs; JSON bodies (any type) stay 501
     form = lit[("POST", "/form")]("Form", "C", "/form")
     assert "title: Option<String>" in form[0][0] and "ActionReply::status(201," in form[2] and ".header(\"X-App\"" in form[2]
-    assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None
+    assert "LightValue" in lit[("POST", "/api/echo")]("Echo", "C", "/api/echo")[0][0]
     out = tmp_path / "o"
     assert run(os.path.join(EX, "mojolicious"), str(out), rpoem_path="F:/RPoem") == 0
     main = (out / "reaxt-server" / "src" / "main.rs").read_text(encoding="utf-8")
@@ -189,7 +189,7 @@ def test_reaxt_json_body_typed_by_use():
     sc = lit[("POST", "/score")]("Score", "C", "/score")
     assert "level: Option<i64>" in sc[0][0] and "user: Option<String>" in sc[0][0]
     assert "Some(3i64)" in sc[2]
-    assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None  # n only echoed: type unknown
+    assert "LightValue" in lit[("POST", "/api/echo")]("Echo", "C", "/api/echo")[0][0]  # n only echoed: passed through
 
 
 def test_reaxt_mojo_json_text():

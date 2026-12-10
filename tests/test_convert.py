@@ -10,12 +10,14 @@ def _mk(tmp, rel, text=""):
 
 def test_plan_dispatch(tmp_path):
     s = str(tmp_path)
-    _mk(s, "a.py", "from flask import Flask\n")
+    _mk(s, "a.py", "from fastapi import FastAPI\n")
+    _mk(s, "f.py", "from flask import Flask\n")
     _mk(s, "B.java", "import org.springframework.web.bind.annotation.*;\n")
     _mk(s, "c.cbl", "IDENTIFICATION DIVISION.\n")
     _mk(s, "package.json", '{"dependencies":{"react":"1","express":"4"}}')
     steps = {x.framework: x for x in plan(s, str(tmp_path / "o"))}
-    assert steps["flask"].tool == "2poem" and "rpoem" in steps["flask"].argv
+    assert steps["fastapi"].tool == "2poem" and "rpoem" in steps["fastapi"].argv
+    assert steps["flask/bottle"].tool == "pyweb"
     assert steps["spring"].tool == "java_to" and "rpoem" in steps["spring"].argv
     assert steps["cobol"].tool == "cobol_to"
     assert steps["react"].tool == "todo" and steps["express"].tool == "todo"

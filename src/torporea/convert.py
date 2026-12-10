@@ -1,7 +1,7 @@
 """Plan and run backend conversion to RPoem by delegating to the sibling converters.
 
 Python -> 2Poem, Java -> Java_to, COBOL -> COBOL_to (all with target rpoem).
-PHP (Laravel) and Perl (Mojolicious/Dancer) are converted in-process by php.py / perl.py (literal returns only, the rest 501).
+PHP (Laravel), Perl (Mojolicious/Dancer) and Python Flask/Bottle are converted in-process by php.py / perl.py / pyweb.py (literal returns only, the rest 501).
 Everything else (Node.js/Nest/Express, and every frontend) cannot be converted yet:
 it is never dropped silently, it is written to MIGRATION.md as a TODO with the reason.
 """
@@ -53,7 +53,13 @@ def plan(src: str, out: str, rpoem_path: str = "../RPoem") -> list:
         if f.kind == "frontend":
             steps.append(Step(f.framework, "todo", [], "", "frontend (%s): only static JSX is ported to Reaxt pages; state, effects and data fetching are not ported" % f.framework))
             continue
-        if f.language == "python" and "python" not in done:
+        if f.framework in ("flask", "bottle") and "pyweb" not in done:
+            done.add("pyweb")
+            o = os.path.join(out, "backend-pyweb")
+            steps.append(Step("flask/bottle", "pyweb", [], o, "Flask/Bottle routes; literal, f-string, route-parameter, query and JSON responses are translated, the rest answer 501"))
+        elif f.framework in ("flask", "bottle"):
+            continue
+        elif f.language == "python" and "python" not in done:
             done.add("python")
             o = os.path.join(out, "backend-python")
             steps.append(Step(f.framework, "2poem", [sys.executable, "-m", "topoem", "convert", src, "-o", o, "--target", "rpoem", "--rpoem-path", rpoem_path], o))
@@ -95,6 +101,9 @@ def write_migration(out: str, steps: list, results: dict) -> str:
             r = results.get(s.framework)
             status = "ok" if r == 0 else "FAILED (exit %s)" % r if r is not None else "not run"
             lines.append("- `%s` via `%s`: %s -> `%s`%s" % (s.framework, s.tool, status, s.out, (" (" + s.note + ")") if s.note else ""))
+    if results.get("_untranslated"):
+        lines += ["", "## Routes answering 501 (not translated; port by hand)", ""]
+        lines += ["- `%s %s` (%s, %s)%s" % (m, p, fw, f, (": " + why) if why else "") for fw, m, p, f, why in results["_untranslated"]]
     if inv.get("routes") or inv.get("pages") or inv.get("components"):
         lines += ["", "## Reaxt porting inventory (not converted; what the port must cover)", ""]
         lines += ["- route `%s %s` (%s, %s)" % (m, path, fw, f) for fw, m, path, f in inv.get("routes", [])]
@@ -113,12 +122,15 @@ def run(src: str, out: str, rpoem_path: str = "../RPoem", dry_run: bool = False,
     results = {"_inventory": inventory(src)}
     if not dry_run:
         for s in steps:
-            if s.tool in ("php", "perl"):
+            if s.tool in ("php", "perl", "pyweb"):
                 if s.tool == "php":
                     from .php import write as lang_write
-                else:
+                elif s.tool == "perl":
                     from .perl import write as lang_write
+                else:
+                    from .pyweb import write as lang_write
                 r = lang_write(src, s.out, rpoem_path)
+                results.setdefault("_untranslated", []).extend((s.framework,) + u for u in r.get("untranslated", []))
                 s.note = "%(routes)d routes, %(translated)d translated, %(todo)d TODO (501), PATCH routes: %(patch)d" % r
                 results[s.framework] = 0
                 continue

@@ -1,6 +1,6 @@
 """Detect the languages and frameworks of a source tree.
 
-Backend sources: Python (Flask / Django / FastAPI), Java (Spring / JAX-RS / Servlet / Spark),
+Backend sources: Python (Flask / Bottle / Django / FastAPI), Java (Spring / JAX-RS / Servlet / Spark),
 COBOL, PHP (Laravel), Node.js (Express / Nest.js).
 Frontend sources: React, Next.js, Nuxt.js, Vue.  Detection is by files and dependency names only;
 nothing is executed.
@@ -72,7 +72,7 @@ def scan(root: str) -> list:
         elif ext == ".py":
             t = _read(p)
             for pat, fw in ((r"^\s*(from|import)\s+flask\b", "flask"), (r"^\s*(from|import)\s+fastapi\b", "fastapi"),
-                            (r"^\s*(from|import)\s+django\b", "django")):
+                            (r"^\s*(from|import)\s+django\b", "django"), (r"^\s*(from|import)\s+bottle\b", "bottle")):
                 if re.search(pat, t, re.M):
                     add("backend", fw, "python", p)
         elif ext == ".java":

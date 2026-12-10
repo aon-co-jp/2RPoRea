@@ -54,23 +54,25 @@ def test_routes(tmp_path):
     rs = {(m, p): tr for m, p, _, tr, _ in routes(make(tmp_path))}
     assert ("GET", "/ignored") not in rs
     assert rs[("GET", "/")] == ("text", [("lit", "Welcome")])
-    assert rs[("GET", "/hello/:name")] == ("text", [("lit", "Hello, "), ("param", "name"), ("lit", "!")])
+    assert rs[("GET", "/hello/:name")][0] == "raw" and '"Hello, "' in rs[("GET", "/hello/:name")][1] and "form_decode" in rs[("GET", "/hello/:name")][1]
     assert rs[("GET", "/api/status")] == ("json", {"ok": 1, "tags": ["a", "b"], "nil": None})
     assert rs[("POST", "/users")] is None
-    assert rs[("GET", "/d/:id")] == ("text", [("lit", "item "), ("param", "id")])
+    assert rs[("GET", "/d/:id")][0] == "raw" and '"item "' in rs[("GET", "/d/:id")][1]
     assert rs[("DELETE", "/d/:id")] is None
     assert rs[("PUT", "/ping")] == ("text", [("lit", "pong")])
 
 
 def test_translate_rejects():
     assert translate('return "hi $name";', []) is None
-    assert translate("$c->render(text => 'x', status => 201)", []) is None
+    assert translate("$c->render(text => 'x', status => 201)", []) == ("status", 201, ("text", [("lit", "x")]))
+    assert translate("$c->render(text => 'x', layout => 'a')", []) is None
     assert translate("return uc('a');", []) is None
 
 
 def test_locals_and_patch(tmp_path):
     rs = {(m, p): tr for m, p, _, tr, _ in routes(make(tmp_path))}
-    assert rs[("PATCH", "/greet/:name")] == ("text", [("lit", "Hi "), ("param", "name"), ("lit", "!")])
+    code = rs[("PATCH", "/greet/:name")][1]
+    assert '"Hi "' in code and 'params.get("name")' in code and '"!"' in code
 
 
 def test_locals_rejects():

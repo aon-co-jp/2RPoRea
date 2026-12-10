@@ -307,3 +307,21 @@
 - Verified: 136 tests pass. On WSL `<script>` is rendered escaped and all five routes return 200.
 
 **再開メッセージ / Resume message**: 前の続きです。`F:\runo\PORTING.md` の末尾を読み、変換系の未確認項目(rust-wasm 画面、RMojo、Windows 上の生成)を進めてください。 / Continuing: read the end of `F:\runo\PORTING.md`, then work on the unverified converter items (rust-wasm page, RMojo, generation on Windows).
+
+## 2026-12-10 Flask・Bottle の変換と Perl(Mojolicious・Dancer)の拡張 / Flask and Bottle conversion; Perl extended
+
+**日本語**
+- `pyweb.py` を追加。Flask と Bottle のアプリを `ast` で読み(実行しない)、RPoem サーバー(`backend-pyweb/`)へ変換する。以前は Flask も 2Poem へ委譲していたが、Flask・Bottle はこちらで直接変換する(Django・FastAPI は従来どおり 2Poem)。
+- 訳せるもの: 文字列・f-string・`+` の連結、`str()`、整数の `+ - *`、経路引数(`<name>`、Flask `<int:x>`、Bottle `<x:int>` は数字以外で 404)、クエリ(Flask `request.args.get(k[, 既定][, type=int])`、Bottle `request.query.get(k)`・`request.query.k`)、dict/list/`jsonify` の JSON(値に経路引数・クエリ可、未指定クエリは `null`)、`(本文, 状態)`・`(本文, 状態, {ヘッダー})`、`abort(N[, 'msg'])`。
+- Perl の拡張: JSON の値に経路引数とクエリ(`$c->param`・`query_parameters->get`、無いときは undef = `null`)、`render(..., status => N)`、Dancer の `status N;` と `set serializer => 'JSON'` での `return {...}`。経路引数は URL デコードする(Mojolicious・Dancer と同じ)。
+- 訳せないもの(DB・関数呼び出し・`if`・`request.args['k']`・`path`/`float` 変換子・`Content-Type` 等のヘッダー)は 501 で、MIGRATION.md の「Routes answering 501」に経路と理由を出す。
+- 実測(WSL Ubuntu-24.04): `examples/fw/{flask,bottle,mojolicious,dancer}` を変換して `cargo build`、curl で 8 経路×4 を確認。例: Flask `/items/7?q=x`→`{"id":7,"next":8,"q":"x"}`、`/items/abc`→404、`/search?page=3`→`"page":3`、`POST /items`→201+`x-kind: item`、`/gone`→410、`/db`→501。Perl は `/hello/A%20B`→`Hello, A B!`、`/items/7`→`{"id":"7","q":null}`。pytest 142件成功(`tests/test_fw.py` 追加)。
+- 差・未了: JSON のキーは並べ替えて出す(Flask の既定と同じ、Bottle は元の順)。Flask/Perl の経路は Reaxt アクション(`reaxt-server`)には出さず RPoem のみ。Axum・Poem・Laravel への出力生成器はこのリポジトリに無いため、その確認は対象外。
+
+**English**
+- Added `pyweb.py`. Flask and Bottle apps are read with `ast` (never run) and converted to an RPoem server (`backend-pyweb/`). Flask used to be delegated to 2Poem; Flask and Bottle are now converted here directly (Django and FastAPI still go to 2Poem).
+- Translated: strings, f-strings, `+` concatenation, `str()`, integer `+ - *`, route parameters (`<name>`; Flask `<int:x>` and Bottle `<x:int>` give 404 for non-digits), query values (Flask `request.args.get(k[, default][, type=int])`, Bottle `request.query.get(k)` and `request.query.k`), JSON from dict/list/`jsonify` (values may use route parameters and queries; a missing query is `null`), `(body, status)` and `(body, status, {headers})`, and `abort(N[, 'msg'])`.
+- Perl extended: route parameters and query values inside JSON (`$c->param`, `query_parameters->get`; missing means undef = `null`), `render(..., status => N)`, Dancer `status N;` and `return {...}` under `set serializer => 'JSON'`. Route parameters are percent-decoded, as Mojolicious and Dancer do.
+- Not translated (DB, function calls, `if`, `request.args['k']`, `path`/`float` converters, headers such as `Content-Type`): 501, listed with the reason under "Routes answering 501" in MIGRATION.md.
+- Measured on WSL Ubuntu-24.04: `examples/fw/{flask,bottle,mojolicious,dancer}` converted, built with `cargo build`, 8 routes x 4 checked with curl. E.g. Flask `/items/7?q=x` -> `{"id":7,"next":8,"q":"x"}`, `/items/abc` -> 404, `/search?page=3` -> `"page":3`, `POST /items` -> 201 with `x-kind: item`, `/gone` -> 410, `/db` -> 501; Perl `/hello/A%20B` -> `Hello, A B!`, `/items/7` -> `{"id":"7","q":null}`. 142 pytest tests pass (`tests/test_fw.py` added).
+- Differences / open: JSON keys are emitted sorted (Flask's default; Bottle keeps source order). Flask/Perl routes go to RPoem only, not to Reaxt actions (`reaxt-server`). This repository has no Axum, Poem or Laravel output generator, so that check does not apply.

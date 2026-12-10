@@ -1,0 +1,337 @@
+"""Python minor web frameworks (Flask, Bottle) -> RPoem server.
+
+Routes come from decorators, read with the `ast` module (nothing is imported or run):
+  Flask:  @app.route('/p', methods=[...]), @app.get/post/put/patch/delete, @bp.route(...)
+  Bottle: @route('/p', method=...), @get/@post/@put/@patch/@delete, @app.route/@app.get ...
+Path converters: Flask `<name>`, `<int:name>`, `<string:name>`; Bottle `<name>`, `<name:int>`, `:name`.
+Other converters (`path`, `float`, `re`, `uuid`) leave the route 501.
+
+A handler is translated when its body is zero or more `name = EXPR` assignments followed by one
+`return EXPR` (or `abort(N)` / `bottle.abort(N, 'msg')`), where EXPR is built from:
+  string / number / bool / None literals, f-strings, `+` on strings or ints, `str(x)`, `int`
+  arithmetic (+ - *), route parameters, local names, dict / list literals, `jsonify(...)`,
+  Flask `request.args.get('k'[, default][, type=int])`, `request.args['k']` is NOT (it 400s),
+  Bottle `request.query.get('k'[, default])`, `request.query.k` (default '').
+A return value may be a tuple `(body, status)` or `(body, status, {headers})` with literal
+headers. A dict/list body is JSON (Flask jsonify / Bottle dict). Anything else answers 501
+with a TODO and is listed in MIGRATION.md; nothing is dropped silently.
+"""
+from __future__ import annotations
+
+import ast
+import os
+import re
+
+from . import rsemit
+from .php import render_main
+
+_METHODS = ("get", "post", "put", "patch", "delete")
+
+
+class _No(Exception):
+    pass
+
+
+def _conv_path(path: str, fw: str):
+    """Return (rpoem_path, params, int_params) or raise _No."""
+    params, ints = [], []
+
+    def rep(m):
+        inner = m.group(1)
+        if fw == "flask":
+            conv, _, name = inner.rpartition(":")
+        else:
+            name, _, conv = inner.partition(":")
+        conv = conv.strip()
+        if conv not in ("", "string", "int"):
+            raise _No("converter " + conv)
+        params.append(name)
+        if conv == "int":
+            ints.append(name)
+        return ":" + name
+
+    out = re.sub(r"<([^<>]+)>", rep, path)
+    for n in re.findall(r"(?<=/):(\w+)", path):  # old Bottle syntax
+        params.append(n)
+    return out, params, ints
+
+
+class _Fn:
+    def __init__(self, params, ints, fw):
+        self.params, self.ints, self.fw, self.env = params, ints, fw, {}
+
+    # ---- expressions -> rsemit value trees
+    def val(self, e):
+        if isinstance(e, ast.Constant):
+            if isinstance(e.value, (str, int, float, bool)) or e.value is None:
+                return ("lit", e.value)
+            raise _No("const")
+        if isinstance(e, ast.Name):
+            if e.id in self.env:
+                return self.env[e.id]
+            if e.id in self.ints:
+                return ("int", ("pint", e.id))
+            if e.id in self.params:
+                return ("str", [("param", e.id)])
+            raise _No("name " + e.id)
+        if isinstance(e, ast.Dict):
+            items = []
+            for k, v in zip(e.keys, e.values):
+                if not (isinstance(k, ast.Constant) and isinstance(k.value, str)):
+                    raise _No("dict key")
+                items.append((k.value, self.val(v)))
+            return ("dict", items)
+        if isinstance(e, (ast.List, ast.Tuple)) and not isinstance(e, ast.Tuple):
+            return ("list", [self.val(x) for x in e.elts])
+        if isinstance(e, ast.JoinedStr):
+            parts = []
+            for p in e.values:
+                if isinstance(p, ast.Constant):
+                    parts.append(("lit", p.value))
+                elif isinstance(p, ast.FormattedValue) and p.conversion == -1 and p.format_spec is None:
+                    parts += self.parts(self.val(p.value))
+                else:
+                    raise _No("fstring format")
+            return ("str", parts)
+        if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Add, ast.Sub, ast.Mult)):
+            a, b = self.val(e.left), self.val(e.right)
+            op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}[type(e.op)]
+            ia, ib = self.as_int(a), self.as_int(b)
+            if ia is not None and ib is not None:
+                return ("int", (op, ia, ib))
+            if op == "+" and self.is_str(a) and self.is_str(b):
+                return ("str", self.parts(a) + self.parts(b))
+            raise _No("binop types")
+        if isinstance(e, ast.Call):
+            return self.call(e)
+        if isinstance(e, ast.Attribute):
+            # Bottle request.query.k
+            if isinstance(e.value, ast.Attribute) and e.value.attr == "query" and _is_request(e.value.value):
+                return ("str", [("query", (e.attr, ""))])
+        raise _No(type(e).__name__)
+
+    def call(self, e):
+        f = e.func
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+        if name == "jsonify" and isinstance(f, ast.Name) or (isinstance(f, ast.Attribute) and f.attr == "jsonify"):
+            if e.keywords and not e.args:
+                return ("dict", [(k.arg, self.val(k.value)) for k in e.keywords])
+            if len(e.args) == 1 and not e.keywords:
+                v = self.val(e.args[0])
+                return v if v[0] in ("dict", "list") or rsemit.is_const(v) else ("json1", v)
+            raise _No("jsonify args")
+        if name == "str" and isinstance(f, ast.Name) and len(e.args) == 1:
+            v = self.val(e.args[0])
+            return ("str", self.parts(v))
+        if name == "int" and isinstance(f, ast.Name) and len(e.args) == 1:
+            i = self.as_int(self.val(e.args[0]))
+            if i is None:
+                raise _No("int()")
+            return ("int", i)
+        if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
+                and f.value.attr in ("args", "query") and _is_request(f.value.value):
+            if not e.args or not isinstance(e.args[0], ast.Constant) or not isinstance(e.args[0].value, str):
+                raise _No("query key")
+            key = e.args[0].value
+            kw = {k.arg: k.value for k in e.keywords}
+            dflt = e.args[1] if len(e.args) > 1 else kw.pop("default", None)
+            typ = kw.pop("type", None)
+            if kw or len(e.args) > 2:
+                raise _No("query kwargs")
+            if typ is not None:
+                if not (isinstance(typ, ast.Name) and typ.id == "int"):
+                    raise _No("query type")
+                if not (isinstance(dflt, ast.Constant) and type(dflt.value) is int):
+                    raise _No("int query needs int default")
+                return ("int", ("qint", (key, dflt.value)))
+            if dflt is None:
+                return ("qopt", key)
+            if isinstance(dflt, ast.Constant) and isinstance(dflt.value, str):
+                return ("str", [("query", (key, dflt.value))])
+            raise _No("query default")
+        raise _No("call " + str(name))
+
+    @staticmethod
+    def as_int(v):
+        if v[0] == "int":
+            return v[1]
+        if v[0] == "lit" and type(v[1]) is int:
+            return ("ilit", v[1])
+        return None
+
+    @staticmethod
+    def is_str(v):
+        return v[0] in ("str", "qopt") or (v[0] == "lit" and isinstance(v[1], str))
+
+    def parts(self, v):
+        k = v[0]
+        if k == "str":
+            return list(v[1])
+        if k == "int":
+            return [("int", v[1])]
+        if k == "qopt":
+            return [("query", (v[1], None))]
+        if k == "lit":
+            x = v[1]
+            text = "None" if x is None else ("True" if x else "False") if isinstance(x, bool) else str(x)
+            return [("lit", text)]
+        raise _No("not a scalar")
+
+    # ---- statements
+    def body(self, stmts):
+        stmts = [s for s in stmts if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+        if not stmts:
+            raise _No("empty")
+        for s in stmts[:-1]:
+            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+                self.env[s.targets[0].id] = self.val(s.value)
+            else:
+                raise _No("statement")
+        last = stmts[-1]
+        if isinstance(last, ast.Expr) and isinstance(last.value, ast.Call):
+            return self.abort(last.value)
+        if not isinstance(last, ast.Return) or last.value is None:
+            raise _No("no return")
+        r = last.value
+        if isinstance(r, ast.Call) and _fname(r) == "abort":
+            return self.abort(r)
+        status, headers = 200, []
+        if isinstance(r, ast.Tuple):
+            if not 2 <= len(r.elts) <= 3:
+                raise _No("tuple")
+            st = r.elts[1]
+            if not (isinstance(st, ast.Constant) and type(st.value) is int and 100 <= st.value <= 599):
+                raise _No("status")
+            status = st.value
+            if len(r.elts) == 3:
+                h = r.elts[2]
+                if not isinstance(h, ast.Dict):
+                    raise _No("headers")
+                for k, v in zip(h.keys, h.values):
+                    if not (isinstance(k, ast.Constant) and isinstance(v, ast.Constant) and isinstance(k.value, str) and isinstance(v.value, str)) \
+                            or not re.fullmatch(r"[A-Za-z0-9-]+", k.value) or re.search(r"[\r\n]", v.value) \
+                            or k.value.lower() in ("content-length", "content-type", "transfer-encoding"):
+                        raise _No("header")
+                    headers.append((k.value, v.value))
+            r = r.elts[0]
+        v = self.val(r)
+        if v[0] == "json1":
+            return ("json", v[1], status, headers)
+        if v[0] in ("dict", "list"):
+            return ("json", v, status, headers)
+        if self.is_str(v) and not (v[0] == "qopt"):
+            return ("text", self.parts(v), status, headers)
+        if v[0] == "int" or (v[0] == "lit" and v[1] is not None and not isinstance(v[1], str)):
+            raise _No("non-str return")  # Flask raises TypeError for int returns
+        raise _No("return type")
+
+    def abort(self, c):
+        if _fname(c) != "abort" or not c.args or not isinstance(c.args[0], ast.Constant) or type(c.args[0].value) is not int:
+            raise _No("call statement")
+        code = c.args[0].value
+        msg = c.args[1].value if len(c.args) > 1 and isinstance(c.args[1], ast.Constant) and isinstance(c.args[1].value, str) else _REASON.get(code, "Error")
+        return ("abort", msg, code, [])
+
+
+_REASON = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
+           409: "Conflict", 410: "Gone", 418: "I'm a teapot", 422: "Unprocessable Entity", 500: "Internal Server Error", 503: "Service Unavailable"}
+
+
+def _fname(c):
+    f = c.func
+    return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else None
+
+
+def _is_request(e):
+    return (isinstance(e, ast.Name) and e.id == "request") or (isinstance(e, ast.Attribute) and e.attr == "request")
+
+
+def _framework(src: str):
+    if re.search(r"^\s*(from|import)\s+flask\b", src, re.M):
+        return "flask"
+    if re.search(r"^\s*(from|import)\s+bottle\b", src, re.M):
+        return "bottle"
+    return None
+
+
+def _decorated(fn, fw):
+    """Yield (methods, path) for each route decorator."""
+    for d in fn.decorator_list:
+        if not isinstance(d, ast.Call) or not d.args or not isinstance(d.args[0], ast.Constant) or not isinstance(d.args[0].value, str):
+            continue
+        name = _fname(d)
+        path = d.args[0].value
+        kw = {k.arg: k.value for k in d.keywords}
+        if name in _METHODS:
+            yield [name.upper()], path
+        elif name == "route":
+            m = kw.get("methods") or kw.get("method")
+            if m is None and len(d.args) > 1:
+                m = d.args[1]
+            if m is None:
+                yield ["GET"], path
+            elif isinstance(m, ast.Constant) and isinstance(m.value, str):
+                yield [m.value.upper()], path
+            elif isinstance(m, (ast.List, ast.Tuple)) and all(isinstance(x, ast.Constant) for x in m.elts):
+                yield [x.value.upper() for x in m.elts], path
+
+
+def routes(root: str) -> list:
+    """[(METHOD, path, params, tr_or_None, rel, framework, reason)]."""
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in (".git", "venv", ".venv", "__pycache__", "node_modules")]
+        for fn in sorted(files):
+            if not fn.endswith(".py"):
+                continue
+            p = os.path.join(d, fn)
+            src = open(p, encoding="utf-8", errors="replace").read()
+            fw = _framework(src)
+            if not fw:
+                continue
+            try:
+                tree = ast.parse(src)
+            except SyntaxError:
+                continue
+            rel = os.path.relpath(p, root).replace("\\", "/")
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for methods, path in _decorated(node, fw):
+                    tr, why = None, ""
+                    try:
+                        rp, params, ints = _conv_path(path, fw)
+                        kind, v, status, headers = _Fn(params, ints, fw).body(node.body)
+                        if kind == "json" and rsemit.is_const(v) and status == 200 and not headers and not ints:
+                            tr = ("json", rsemit.const(v))
+                        else:
+                            tr = rsemit.response(kind, v, status, ints, "query", "None", headers)
+                    except _No as e:
+                        rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
+                        params = re.findall(r":(\w+)", rp)
+                        why = str(e)
+                    for m in methods:
+                        if m in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                            out.append((m, rp, params, tr, rel, fw, why))
+    return out
+
+
+def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
+    rts = routes(root)
+    rp = os.path.abspath(rpoem_path).replace("\\", "/")
+    os.makedirs(os.path.join(out, "src"), exist_ok=True)
+    main = render_main([r[:5] for r in rts], laravel=False)
+    main = main.replace("PHP(Laravel)", "Python(Flask/Bottle)").replace("(Laravel)", "(Flask/Bottle)").replace("unwrap_or(3002)", "unwrap_or(3004)")
+    extra = "".join('%s = "%s"\n' % (c, v) for c, v, mark in
+                    (("getrandom", "0.2", "getrandom::"), ("http-body-util", "0.1", "http_body_util::")) if mark in main)
+    with open(os.path.join(out, "Cargo.toml"), "w", encoding="utf-8", newline="\n") as f:
+        f.write('[package]\nname = "pyweb-ported"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n\n[dependencies]\n'
+                'open-runo-poem-compat = { path = "%s/crates/open-runo-poem-compat" }\n'
+                'open-runo-poem-compat-macro = { path = "%s/crates/open-runo-poem-compat-macro" }\n'
+                '%sserde_json = "1"\ntokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }\n' % (rp, rp, extra))
+    with open(os.path.join(out, "src", "main.rs"), "w", encoding="utf-8", newline="\n") as f:
+        f.write(main)
+    done = sum(1 for r in rts if r[3] is not None)
+    return {"routes": len(rts), "translated": done, "todo": len(rts) - done,
+            "patch": sum(1 for r in rts if r[0] == "PATCH"),
+            "untranslated": [(r[0], r[1], r[4], r[6]) for r in rts if r[3] is None]}

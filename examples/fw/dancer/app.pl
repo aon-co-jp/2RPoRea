@@ -1,0 +1,13 @@
+package App;
+use Dancer2;
+set serializer => 'JSON';
+
+get '/' => sub { 'Welcome' };
+get '/hello/:name' => sub { return 'Hello, ' . route_parameters->get('name') . '!' };
+get '/items/:id' => sub { return { id => route_parameters->get('id'), q => query_parameters->get('q') } };
+get '/search' => sub { my $t = query_parameters->get('q'); return { q => $t } };
+post '/items' => sub { status 201; return 'created' };
+get '/status' => sub { return { ok => 1, tags => ['a', 'b'], nil => undef } };
+get '/gone' => sub { status 410; return 'Gone' };
+get '/db' => sub { return database->quick_select('t', {}) };
+1;

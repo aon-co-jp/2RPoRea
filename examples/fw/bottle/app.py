@@ -1,4 +1,4 @@
-from bottle import Bottle, abort, request
+from bottle import Bottle, abort, request, response
 
 app = Bottle()
 
@@ -68,6 +68,17 @@ def echo():
 
 
 sub = Bottle()
+
+
+@sub.hook("before_request")
+def sub_gate():
+    if request.query.get("k") != "1":
+        abort(403, "k required")
+
+
+@app.hook("after_request")
+def stamp():
+    response.set_header("X-App", "bottle-sample")
 
 
 @sub.get("/hi")

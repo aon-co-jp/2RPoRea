@@ -409,7 +409,50 @@ def _splice(hook, view):
     """Put the view's tree where the hook falls through (returns None)."""
     if hook[0] == "if":
         return ("if", hook[1], _splice(hook[2], view), _splice(hook[3], view))
+    if hook[0] == "jguard":
+        return ("jguard", hook[1], _splice(hook[2], view))
     return view if hook == ("next",) else hook
+
+
+def _after_headers(fn, fw):
+    """Literal response headers set by an after_request hook:
+    Flask `resp.headers['K'] = 'v'` / `resp.headers.set('K', 'v')` then `return resp`;
+    Bottle `response.set_header('K', 'v')` / `response.headers['K'] = 'v'`."""
+    stmts = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    arg = fn.args.args[0].arg if fn.args.args else None
+    if fw == "flask":
+        if not (stmts and isinstance(stmts[-1], ast.Return) and isinstance(stmts[-1].value, ast.Name) and stmts[-1].value.id == arg):
+            raise _No("must return the response")
+        stmts = stmts[:-1]
+    target = arg if fw == "flask" else "response"
+    out = []
+    for s in stmts:
+        k = v = None
+        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Subscript):
+            sub = s.targets[0]
+            if isinstance(sub.value, ast.Attribute) and sub.value.attr == "headers" and isinstance(sub.value.value, ast.Name) and sub.value.value.id == target:
+                k, v = sub.slice, s.value
+        elif isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and isinstance(s.value.func, ast.Attribute) and len(s.value.args) == 2:
+            f = s.value.func
+            if (f.attr == "set" and isinstance(f.value, ast.Attribute) and f.value.attr == "headers" and isinstance(f.value.value, ast.Name) and f.value.value.id == target) \
+                    or (f.attr == "set_header" and isinstance(f.value, ast.Name) and f.value.id == target):
+                k, v = s.value.args
+        if not (isinstance(k, ast.Constant) and isinstance(v, ast.Constant) and isinstance(k.value, str) and isinstance(v.value, str)) \
+                or not re.fullmatch(r"[A-Za-z0-9-]+", k.value) or re.search(r"[\r\n]", v.value) \
+                or k.value.lower() in ("content-length", "content-type", "transfer-encoding"):
+            raise _No("statement")
+        out.append((k.value, v.value))
+    return out
+
+
+def _with_headers(node, hs):
+    if node[0] == "if":
+        return ("if", node[1], _with_headers(node[2], hs), _with_headers(node[3], hs))
+    if node[0] == "jguard":
+        return ("jguard", node[1], _with_headers(node[2], hs))
+    kind, v, status, own = node
+    keep = [(k, x) for k, x in own if k.lower() not in {a.lower() for a, _ in hs}]
+    return (kind, v, status, keep + list(hs))
 
 
 def _hook_tree(fn, fw):
@@ -425,17 +468,29 @@ def _translate(fn, methods, path, fw, rel, out, hooks=()):
         fx = _Fn(params, ints, fw)
         body = list(fn.body)
         node_ = fx.body(body)
-        for h in reversed(hooks):  # app hooks run first, then blueprint hooks, then the view
+        if fx.json_used:
+            # Flask get_json() -> 415 / Bottle None.get() -> 500 for a non-JSON body, checked where the view runs
+            # (after any before_request hook), not before
+            node_ = ("jguard", 415 if fw == "flask" else 500, node_)
+        for kind, h in reversed([x for x in hooks if x[0] == "before"]):  # app hooks first, then blueprint, then the view
             try:
                 node_ = _splice(_hook_tree(h, fw), node_)
             except _No as e:
                 raise _No("before_request hook %s: %s" % (h.name, e))
+        added = []
+        for kind, h in reversed([x for x in hooks if x[0] == "after"]):  # Flask runs after_request in reverse order
+            try:
+                added += _after_headers(h, fw)
+            except _No as e:
+                raise _No("after_request hook %s: %s" % (h.name, e))
+        if added:
+            node_ = _with_headers(node_, added)
         for m in methods:
             TREES[(m, rp, rel)] = (node_, ints)
         if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
             tr = ("json", rsemit.const(node_[1]))
         else:
-            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict={"flask": "415", "bottle": "500"}[fw])
+            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False)
     except (_No, ValueError) as e:
         rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
         params = re.findall(r":(\w+)", rp)
@@ -477,28 +532,38 @@ def routes(root: str) -> list:
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
                     and isinstance(node.value, ast.Call) and _fname(node.value) in ("Flask", "Blueprint", "Bottle"):
                 fw_of[node.targets[0].id] = fw
-    hooks = {}  # owner name -> [before_request functions]
+    hooks = {}  # owner name (None: Bottle's default app) -> [("before" | "after", function)]
+    bp_names = set()
     for _, fw, tree in files:
         for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                    and isinstance(node.value, ast.Call) and _fname(node.value) == "Blueprint":
+                bp_names.add(node.targets[0].id)
             if isinstance(node, ast.Call) and _fname(node) == "register_blueprint" and node.args and isinstance(node.args[0], ast.Name):
                 p = _str_kw(node, "url_prefix")
                 if p is not None:
                     prefix[node.args[0].id] = p
-            # Bottle: parent.mount('/p', child) serves child's routes under /p
+            # Bottle: parent.mount('/p', child) serves child's routes under /p (child keeps its own hooks)
             if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) == "mount" and len(node.args) == 2 \
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) and isinstance(node.args[1], ast.Name):
                 prefix[node.args[1].id] = node.args[0].value.rstrip("/")
-            if fw == "flask" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for d in node.decorator_list:
-                    if isinstance(d, ast.Attribute) and d.attr == "before_request" and isinstance(d.value, ast.Name):
-                        hooks.setdefault(d.value.id, []).append(node)
-    blueprints = {n for n in prefix}
-    app_hooks = [h for o, hs in hooks.items() if o not in blueprints for h in hs]
+                    # Flask: @app.before_request / @bp.after_request
+                    if fw == "flask" and isinstance(d, ast.Attribute) and d.attr in ("before_request", "after_request") and isinstance(d.value, ast.Name):
+                        hooks.setdefault(d.value.id, []).append((d.attr.split("_")[0], node))
+                    # Bottle: @hook('before_request') / @app.hook('after_request')
+                    if fw == "bottle" and isinstance(d, ast.Call) and _fname(d) == "hook" and d.args \
+                            and isinstance(d.args[0], ast.Constant) and d.args[0].value in ("before_request", "after_request"):
+                        owner = d.func.value.id if isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
+                        hooks.setdefault(owner, []).append((d.args[0].value.split("_")[0], node))
+    app_hooks = [h for o, hs in hooks.items() if o not in bp_names and fw_of.get(o) == "flask" for h in hs]
 
     def hooks_for(owner):
-        if fw_of.get(owner) != "flask":
-            return []
-        return app_hooks + (hooks.get(owner, []) if owner in blueprints else [])
+        if fw_of.get(owner) == "flask" or owner in bp_names:
+            return app_hooks + (hooks.get(owner, []) if owner in bp_names else [])
+        # Bottle: the decorated app's hooks; module-level @hook(...) belongs to the default app (owner None)
+        return hooks.get(owner, []) + ([] if owner in fw_of else hooks.get(None, []))
     out = []
     for rel, fw, tree in files:
         for node in ast.walk(tree):

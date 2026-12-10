@@ -184,6 +184,10 @@ def _leaf(e, kind, v, status, headers):
 
 
 def _tree(e, node):
+    if node[0] == "jguard":
+        e.body.add("json")
+        msg = {415: "415 Unsupported Media Type", 500: "500 Internal Server Error"}[node[1]]
+        return "{ if !bct.starts_with(\"application/json\") { return hyper_compat::text_response(StatusCode::from_u16(%d).unwrap(), \"text/plain; charset=utf-8\", %s); } %s }" % (node[1], rs(msg), _tree(e, node[2]))
     if node[0] == "if":
         return "if %s { %s } else { %s }" % (_cond(e, node[1]), _tree(e, node[2]), _tree(e, node[3]))
     return _leaf(e, *node)

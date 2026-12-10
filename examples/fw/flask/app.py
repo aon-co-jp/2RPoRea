@@ -75,3 +75,9 @@ def echo():
 from views import api  # noqa: E402
 
 app.register_blueprint(api, url_prefix="/api")
+
+
+@app.after_request
+def stamp(resp):
+    resp.headers["X-App"] = "flask-sample"
+    return resp

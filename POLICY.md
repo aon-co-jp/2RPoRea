@@ -391,3 +391,21 @@
 - **Bottle `mount`**: `parent.mount('/p', child)` serves the child app's routes under `/p`.
 - **Measured (WSL Ubuntu-24.04, RPoem output)**: `/api/ping` gives 401 `{"error":"bad token"}` without a token and `{"pong":true}` with `X-Token: t1`; `/api/whoami` gives `{"agent":"bot/1"}`, or `unknown` without a User-Agent; `DELETE /api/notes/5` without a token gives 401. Bottle `/sub/hi` -> `sub hi`, `/hi` -> 404. The existing sample routes and the Reaxt actions were rechecked. 149 pytest tests pass.
 - **Differences / open**: Flask's `get_json()` 415 check runs before the hooks (the original runs hooks first). `after_request`, `teardown_request`, Bottle `hook` and `merge`, and JSON bodies in Reaxt are not handled.
+
+## 2026-12-10 after_request・Bottle の hook・415 の順序 / after_request, Bottle hooks, 415 ordering
+
+**日本語**
+- **`get_json()` の 415 判定**: 経路の処理の位置で行うようにし、`before_request` のフックの後になった(元の Flask と同じ順)。Bottle の 500 も同じ。
+- **Flask `after_request`**: `resp.headers['K'] = 'v'` / `resp.headers.set('K', 'v')` のあと `return resp` するだけのフックを、全応答(`abort` やエラーを含む)のヘッダーに訳す。複数あるときは Flask と同じく登録の逆順で実行し、最初に登録したものの値が残る。
+- **Bottle `hook`**: `@app.hook('before_request')`(`abort` で止める)と `@app.hook('after_request')`(`response.set_header` / `response.headers[..] =`)に対応。`mount` した子アプリは自分のフックだけを使う。モジュールの `@hook(...)` は既定のアプリのもの。
+- **Reaxt**: 分岐があってもヘッダー付きの応答を `action_reply` で出すようにした(`after_request` のヘッダーが全アクションに付く)。
+- **実測(WSL Ubuntu-24.04)**: Flask `/`・`/gone` に `x-app: flask-sample`、`POST /api/data` はトークンなしで 401(フックが先)、トークンありで form 本文なら 415、JSON なら `{"got":3}`。Bottle `/` に `x-app: bottle-sample`、`/sub/hi` は `k` なしで 403、`?k=1` で 200(子は親のヘッダーを付けない)。Reaxt の既存の呼び出しも再確認した。pytest 150件成功。
+- **差・未了**: 415・500・int 変換子の 404 の応答には `after_request` のヘッダーを付けない(元の Flask は 415 にも付ける)。Reaxt での JSON 本文、Mojolicious の `under` の関所の中身の変換は未了。
+
+**English**
+- **`get_json()` 415 check**: now made where the view runs, so it comes after any `before_request` hook (the same order as Flask). The same goes for Bottle's 500.
+- **Flask `after_request`**: a hook that only does `resp.headers['K'] = 'v'` / `resp.headers.set('K', 'v')` and then `return resp` is translated into headers on every response (including `abort` and errors). Several hooks run in reverse registration order, as in Flask, so the first-registered value is kept.
+- **Bottle `hook`**: `@app.hook('before_request')` (stopping with `abort`) and `@app.hook('after_request')` (`response.set_header` / `response.headers[..] =`) are supported. An app attached with `mount` uses only its own hooks; module-level `@hook(...)` belongs to the default app.
+- **Reaxt**: responses with headers are emitted with `action_reply` even inside branches (so `after_request` headers reach every action).
+- **Measured (WSL Ubuntu-24.04)**: Flask `/` and `/gone` carry `x-app: flask-sample`; `POST /api/data` gives 401 without a token (the hook runs first), 415 with a token and a form body, and `{"got":3}` with JSON. Bottle `/` carries `x-app: bottle-sample`; `/sub/hi` gives 403 without `k` and 200 with `?k=1` (the child does not get the parent's header). The existing Reaxt calls were rechecked. 150 pytest tests pass.
+- **Differences / open**: the 415, 500 and int-converter 404 responses do not get `after_request` headers (Flask does add them to the 415). JSON bodies in Reaxt and translating the body of a Mojolicious `under` gate are still open.

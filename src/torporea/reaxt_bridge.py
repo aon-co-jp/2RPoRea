@@ -167,6 +167,8 @@ def _lift(x):
 
 
 def _leaves(node):
+    if node[0] == "jguard":
+        raise _No("JSON body")
     if node[0] == "if":
         return _leaves(node[2]) + _leaves(node[3])
     return [node]
@@ -211,8 +213,6 @@ def emit_tree(mn, path, node, ints, none_text):
         if len(kinds) > 1:
             raise _No("mixed text/json")
         headers = [h for l in oks for h in l[3]]
-        if headers and node[0] == "if":
-            raise _No("headers in a branch")
         reply = bool(headers)
         status_mode = statuses != {200}
         tout = None

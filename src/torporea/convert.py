@@ -138,9 +138,15 @@ def run(src: str, out: str, rpoem_path: str = "../RPoem", dry_run: bool = False,
                 continue
             results[s.framework] = subprocess.call(s.argv)
     inv = results["_inventory"]
+    extra = {}
+    if any(s.tool in ("pyweb", "perl") for s in steps):
+        # Flask/Bottle/Perl routes also become Reaxt actions (RPoRea); literal ones are ported, the rest 501
+        from .reaxt_bridge import collect
+        more, extra = collect(src)
+        inv["routes"] = list(inv["routes"]) + more
     if (inv["routes"] or inv["pages"]) and not dry_run:
         from .reaxt_gen import write as reaxt_write
-        reaxt_write(os.path.join(out, "reaxt-server"), inv["routes"], reaxt_path=reaxt_path.replace("\\", "/"), pages=inv["pages"], src_root=src)
+        reaxt_write(os.path.join(out, "reaxt-server"), inv["routes"], reaxt_path=reaxt_path.replace("\\", "/"), pages=inv["pages"], src_root=src, extra_literal=extra)
     if node and inv["routes"] and not dry_run:
         from .node_opt import write as node_write
         node_write(out, inv["routes"])

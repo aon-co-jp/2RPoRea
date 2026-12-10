@@ -10,4 +10,5 @@ post '/items' => sub { status 201; return 'created' };
 get '/status' => sub { return { ok => 1, tags => ['a', 'b'], nil => undef } };
 get '/gone' => sub { status 410; return 'Gone' };
 get '/db' => sub { return database->quick_select('t', {}) };
+post '/form' => sub { status 201; return { title => body_parameters->get('title'), kind => 'form' } };
 1;

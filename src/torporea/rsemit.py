@@ -27,6 +27,16 @@ class Emitter:
     def __init__(self, src: str = "query", none_text: str = "None"):
         self.src, self.none_text = src, none_text
         self.uses_q = False
+        self.body = set()  # {"form", "json"}
+
+    def _b(self, kind, n):
+        """Body value as Option<serde_json::Value>: form (urlencoded) or JSON object."""
+        self.body.add(kind)
+        return "%s.get(%s).cloned()" % ("bform" if kind == "form" else "bjson", rs(n))
+
+    @staticmethod
+    def _txt(opt):
+        return "%s.map(|v| match v { serde_json::Value::String(t) => t, o => o.to_string() })" % opt
 
     def _q(self, n):
         self.uses_q = True
@@ -58,6 +68,9 @@ class Emitter:
                 out.append("s.push_str(&%s);" % self.param(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
+            elif k in ("form", "json"):
+                n, d = v
+                out.append("s.push_str(&%s.unwrap_or_else(|| %s.to_string()));" % (self._txt(self._b(k, n)), rs(self.none_text if d is None else d)))
             else:
                 n, d = v
                 out.append("s.push_str(&%s.unwrap_or_else(|| %s.to_string()));" % (self._q(n), rs(self.none_text if d is None else d)))
@@ -71,8 +84,14 @@ class Emitter:
             return "serde_json::Value::String(%s)" % self.string(v[1])
         if k == "int":
             return "serde_json::Value::from(%s)" % self.int_(v[1])
+        if k == "qopt" and self.src == "input":
+            # query/form values are strings; a JSON body keeps its own type (Perl hashes keep numbers)
+            self.uses_q = True
+            return "input.get(%s).cloned().unwrap_or(serde_json::Value::Null)" % rs(v[1])
         if k == "qopt":
             return "%s.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)" % self._q(v[1])
+        if k == "bval":  # body value as-is, null when absent
+            return "%s.unwrap_or(serde_json::Value::Null)" % self._b(v[1], v[2])
         if k == "list":
             return "serde_json::Value::Array(vec![%s])" % ", ".join(self.value(x) for x in v[1])
         ins = " ".join("m.insert(%s.to_string(), %s);" % (rs(kk), self.value(x)) for kk, x in v[1])
@@ -95,10 +114,38 @@ def const(v):
     return {k: const(x) for k, x in v[1]}
 
 
-def response(kind: str, v, status: int, int_params=(), src="query", none_text="None", headers=()):
-    """Rust body for one handler. kind: "text" (v = parts) | "json" (v = V) | "abort" (v = message).
-    Returns ("raw", code, uses_input)."""
-    e = Emitter(src, none_text)
+def _cond(e, c):
+    k = c[0]
+    if k == "not":
+        return "!(%s)" % _cond(e, c[1])
+    if k in ("and", "or"):
+        return "(%s %s %s)" % (_cond(e, c[1]), "&&" if k == "and" else "||", _cond(e, c[2]))
+    v = c[1]
+    if k == "truthy":
+        if v[0] == "int":
+            return "(%s != 0)" % e.int_(v[1])
+        if v[0] == "qopt":
+            return "%s.is_some_and(|t| !t.is_empty())" % e._q(v[1])
+        if v[0] == "bval":
+            # Python truthiness of a JSON value
+            return "%s.is_some_and(|x| match x { serde_json::Value::Null => false, serde_json::Value::Bool(b) => b, serde_json::Value::Number(n) => n.as_f64() != Some(0.0), serde_json::Value::String(t) => !t.is_empty(), serde_json::Value::Array(a) => !a.is_empty(), serde_json::Value::Object(o) => !o.is_empty() })" % e._b(v[1], v[2])
+        return "!%s.is_empty()" % e.string(v[1])
+    # eq / ne against a literal string or int
+    lit = c[2]
+    if isinstance(lit, int) and not isinstance(lit, bool):
+        if v[0] != "int":
+            raise ValueError("int compare")
+        expr = "(%s == %di64)" % (e.int_(v[1]), lit)
+    elif v[0] == "qopt":
+        expr = "(%s.as_deref() == Some(%s))" % (e._q(v[1]), rs(lit))
+    elif v[0] == "bval":
+        expr = "(%s.as_ref().and_then(|x| x.as_str()) == Some(%s))" % (e._b(v[1], v[2]), rs(lit))
+    else:
+        expr = "(%s == %s)" % (e.string(v[1]), rs(lit))
+    return expr if k == "eq" else "!" + expr
+
+
+def _leaf(e, kind, v, status, headers):
     if kind == "text":
         body = "hyper_compat::html_response(StatusCode::from_u16(%d).unwrap(), %s)" % (status, e.string(v))
     elif kind == "json":
@@ -108,10 +155,40 @@ def response(kind: str, v, status: int, int_params=(), src="query", none_text="N
     if headers:
         sets = " ".join("r.headers_mut().insert(%s, %s.parse().unwrap());" % (rs(k.lower()), rs(val)) for k, val in headers)
         body = "{ let mut r = %s; %s r }" % (body, sets)
+    return body
+
+
+def _tree(e, node):
+    if node[0] == "if":
+        return "if %s { %s } else { %s }" % (_cond(e, node[1]), _tree(e, node[2]), _tree(e, node[3]))
+    return _leaf(e, *node)
+
+
+_BODY = ("let (bform, bjson, bct): (std::collections::HashMap<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>, String) = { "
+         "use http_body_util::BodyExt; "
+         "let ct = req.headers().get(\"content-type\").and_then(|v| v.to_str().ok()).unwrap_or(\"\").to_ascii_lowercase(); "
+         "let raw = http_body_util::Limited::new(req.into_body(), 1 << 20).collect().await.map(|c| c.to_bytes()).unwrap_or_default(); "
+         "let mut f = std::collections::HashMap::new(); let mut j = serde_json::Map::new(); "
+         "if ct.starts_with(\"application/x-www-form-urlencoded\") { for kv in String::from_utf8_lossy(&raw).split('&').filter(|kv| !kv.is_empty()) { let (k, v) = kv.split_once('=').unwrap_or((kv, \"\")); f.entry(form_decode(k)).or_insert(serde_json::Value::String(form_decode(v))); } } "
+         "else if ct.starts_with(\"application/json\") { if let Ok(serde_json::Value::Object(m)) = serde_json::from_slice::<serde_json::Value>(&raw) { j = m; } } "
+         "(f, j, ct) };")
+
+
+def response(kind, v=None, status=200, int_params=(), src="query", none_text="None", headers=(), json_strict=False):
+    """Rust body for one handler. Either a leaf (kind: "text" | "json" | "abort") or kind == "tree" with v a
+    tree of ("if", cond, a, b) / (kind, v, status, headers). Returns ("raw", code, uses_input).
+    json_strict: reading JSON body values from a non-JSON request answers 415 (Flask request.get_json())."""
+    e = Emitter(src, none_text)
+    body = _tree(e, v) if kind == "tree" else _leaf(e, kind, v, status, headers)
     pre = []
     for n in int_params:
         # Flask/Bottle int converter: ASCII digits only, otherwise 404
         pre.append("let p_%s: i64 = { let t = %s; if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) { return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"404 Not Found\"); } match t.parse() { Ok(x) => x, Err(_) => return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"404 Not Found\") } };" % (n, e.param(n)))
     if e.uses_q and src == "query":
         pre.append("let q: std::collections::HashMap<String, String> = hyper_compat::query_params(&req).into_iter().collect();")
+    if e.body:
+        pre.append(_BODY)
+        if "json" in e.body and json_strict:
+            pre.append("if !bct.starts_with(\"application/json\") { return hyper_compat::text_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, \"text/plain; charset=utf-8\", \"415 Unsupported Media Type\"); }")
+        pre.append("let _ = (&bform, &bjson, &bct);")
     return ("raw", " ".join(pre + [body]), e.uses_q and src == "input")

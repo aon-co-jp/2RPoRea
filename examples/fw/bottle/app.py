@@ -43,3 +43,25 @@ def gone():
 @app.get("/db")
 def db():
     return {"rows": load_rows()}
+
+
+@app.get("/greet")
+def greet():
+    name = request.query.get("name")
+    if not name:
+        abort(400, "name required")
+    elif name == "admin":
+        abort(403, "no")
+    return "Hi " + name
+
+
+@app.post("/form")
+def form():
+    title = request.forms.get("title", "untitled")
+    return {"title": title, "kind": "form"}
+
+
+@app.post("/api/echo")
+def echo():
+    n = request.json.get("n")
+    return {"n": n}

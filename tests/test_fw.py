@@ -47,9 +47,10 @@ def test_pyweb_rejects(tmp_path):
         "@app.get('/n')\ndef n():\n    return 5\n"
         "@app.get('/h')\ndef h():\n    return 'x', 200, {'Content-Length': '1'}\n"
         "@app.get('/b')\ndef b():\n    return request.args['k']\n"
-        "@app.get('/i')\ndef i():\n    if request.args.get('a'):\n        return 'a'\n    return 'b'\n", encoding="utf-8")
+        "@app.get('/i')\ndef i():\n    for x in []:\n        pass\n    return 'b'\n"
+        "@app.get('/j')\ndef j():\n    if request.args.get('a'):\n        return 'a'\n", encoding="utf-8")
     rs = _by(pyweb.routes(str(tmp_path)))
-    assert all(v is None for v in rs.values()) and len(rs) == 5
+    assert all(v is None for v in rs.values()) and len(rs) == 6
 
 
 def test_perl_samples():
@@ -73,3 +74,37 @@ def test_convert_lists_501_in_migration(tmp_path):
         assert "Routes answering 501" in mig and "`GET /db`" in mig
         sub = "backend-pyweb" if d == "flask" else "backend-perl"
         assert (out / sub / "src" / "main.rs").exists()
+
+
+def test_branches_and_bodies():
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    greet = rs[("GET", "/greet")][1]
+    assert greet.count("if ") >= 2 and "from_u16(400)" in greet and "from_u16(403)" in greet
+    echo = rs[("POST", "/api/echo")][1]
+    assert 'bjson.get("n")' in echo and "UNSUPPORTED_MEDIA_TYPE" in echo and "from_u16(422)" in echo
+    assert 'bform.get("title")' in rs[("POST", "/form")][1]
+    # Bottle request.json has no 415 check (Bottle gives None for non-JSON bodies)
+    assert "UNSUPPORTED_MEDIA_TYPE" not in _by(pyweb.routes(os.path.join(EX, "bottle")))[("POST", "/api/echo")][1]
+    # Flask JSON keys are sorted, Bottle keeps source order
+    assert rs[("POST", "/form")][1].index('"kind"') < rs[("POST", "/form")][1].index('"title"')
+    b = _by(pyweb.routes(os.path.join(EX, "bottle")))[("POST", "/form")][1]
+    assert b.index('"title"') < b.index('"kind"')
+
+
+def test_perl_bodies():
+    m = _by(perl.routes(os.path.join(EX, "mojolicious")))
+    assert 'input.get("n")' in m[("POST", "/api/echo")][1]
+    d = _by(perl.routes(os.path.join(EX, "dancer")))
+    assert d[("POST", "/form")][0] == "status" and 'input.get("title")' in d[("POST", "/form")][2][1]
+
+
+def test_reaxt_actions(tmp_path):
+    from torporea.reaxt_bridge import collect
+    routes, lit = collect(os.path.join(EX, "flask"))
+    assert ("flask", "GET", "/db", "app.py") in routes
+    assert lit[("GET", "/")].value == "Welcome" and lit[("GET", "/gone")].status == 410
+    assert ("GET", "/greet") not in lit and ("GET", "/db") not in lit
+    out = tmp_path / "o"
+    assert run(os.path.join(EX, "mojolicious"), str(out), rpoem_path="F:/RPoem") == 0
+    main = (out / "reaxt-server" / "src" / "main.rs").read_text(encoding="utf-8")
+    assert '"GetStatus"' in main and "Denied::new(410" in main and "TODO: port GET /db" in main

@@ -26,6 +26,7 @@ from . import rsemit
 from .php import render_main
 
 _METHODS = ("get", "post", "put", "patch", "delete")
+TREES = {}  # (METHOD, path, file) -> (response tree, int params), filled by routes() for reaxt_bridge
 
 
 class _No(Exception):
@@ -59,6 +60,7 @@ def _conv_path(path: str, fw: str):
 class _Fn:
     def __init__(self, params, ints, fw):
         self.params, self.ints, self.fw, self.env = params, ints, fw, {}
+        self.json_alias, self.json_used = set(), False
 
     # ---- expressions -> rsemit value trees
     def val(self, e):
@@ -128,6 +130,23 @@ class _Fn:
             if i is None:
                 raise _No("int()")
             return ("int", i)
+        if isinstance(f, ast.Attribute) and f.attr == "get" and self._json_obj(f.value):
+            # request.get_json().get('k') / request.json.get('k') / data.get('k') where data = request.json
+            key = self._key(e)
+            if len(e.args) == 1 and not e.keywords:
+                return ("bval", "json", key)
+            raise _No("json get default")
+        if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
+                and f.value.attr in ("form", "forms") and _is_request(f.value.value):
+            key = self._key(e)
+            dflt = e.args[1] if len(e.args) > 1 else None
+            if e.keywords or len(e.args) > 2:
+                raise _No("form kwargs")
+            if dflt is None:
+                return ("bval", "form", key)
+            if isinstance(dflt, ast.Constant) and isinstance(dflt.value, str):
+                return ("str", [("form", (key, dflt.value))])
+            raise _No("form default")
         if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
                 and f.value.attr in ("args", "query") and _is_request(f.value.value):
             if not e.args or not isinstance(e.args[0], ast.Constant) or not isinstance(e.args[0].value, str):
@@ -151,6 +170,22 @@ class _Fn:
             raise _No("query default")
         raise _No("call " + str(name))
 
+    def _key(self, e):
+        if not e.args or not isinstance(e.args[0], ast.Constant) or not isinstance(e.args[0].value, str):
+            raise _No("key")
+        return e.args[0].value
+
+    def _json_obj(self, e):
+        if isinstance(e, ast.Attribute) and e.attr == "json" and _is_request(e.value):
+            self.json_used = True
+            return True
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "get_json" and _is_request(e.func.value) and not e.args:
+            self.json_used = True
+            return True
+        if isinstance(e, ast.Name) and e.id in self.json_alias:
+            return True
+        return False
+
     @staticmethod
     def as_int(v):
         if v[0] == "int":
@@ -161,7 +196,7 @@ class _Fn:
 
     @staticmethod
     def is_str(v):
-        return v[0] in ("str", "qopt") or (v[0] == "lit" and isinstance(v[1], str))
+        return v[0] in ("str", "qopt") or (v[0] == "bval" and v[1] == "form") or (v[0] == "lit" and isinstance(v[1], str))
 
     def parts(self, v):
         k = v[0]
@@ -171,6 +206,8 @@ class _Fn:
             return [("int", v[1])]
         if k == "qopt":
             return [("query", (v[1], None))]
+        if k == "bval":
+            return [(v[1], (v[2], None))]
         if k == "lit":
             x = v[1]
             text = "None" if x is None else ("True" if x else "False") if isinstance(x, bool) else str(x)
@@ -180,14 +217,58 @@ class _Fn:
     # ---- statements
     def body(self, stmts):
         stmts = [s for s in stmts if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+        return self.block(stmts)
+
+    def block(self, stmts):
+        """Returns a response tree: ("if", cond, a, b) or (kind, v, status, headers)."""
         if not stmts:
-            raise _No("empty")
-        for s in stmts[:-1]:
-            if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
-                self.env[s.targets[0].id] = self.val(s.value)
-            else:
-                raise _No("statement")
-        last = stmts[-1]
+            raise _No("falls through (returns None)")
+        s, rest = stmts[0], stmts[1:]
+        if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
+            if self._json_obj(s.value):
+                self.json_alias.add(s.targets[0].id)
+                return self.block(rest)
+            self.env[s.targets[0].id] = self.val(s.value)
+            return self.block(rest)
+        if isinstance(s, ast.If):
+            cond = self.cond(s.test)
+            saved = dict(self.env)
+            a = self.block(list(s.body) + ([] if _ends(s.body) else rest))
+            self.env = dict(saved)
+            b = self.block(list(s.orelse) + ([] if s.orelse and _ends(s.orelse) else rest)) if s.orelse else self.block(rest)
+            self.env = saved
+            return ("if", cond, a, b)
+        if rest:
+            if isinstance(s, (ast.Return, ast.Expr)) and _ends([s]):
+                raise _No("unreachable code")
+            raise _No("statement " + type(s).__name__)
+        return self.final(s)
+
+    def cond(self, c):
+        if isinstance(c, ast.UnaryOp) and isinstance(c.op, ast.Not):
+            return ("not", self.cond(c.operand))
+        if isinstance(c, ast.BoolOp):
+            op = "and" if isinstance(c.op, ast.And) else "or"
+            out = self.cond(c.values[0])
+            for x in c.values[1:]:
+                out = (op, out, self.cond(x))
+            return out
+        if isinstance(c, ast.Compare) and len(c.ops) == 1 and isinstance(c.ops[0], (ast.Eq, ast.NotEq)):
+            r = c.comparators[0]
+            if not (isinstance(r, ast.Constant) and (isinstance(r.value, str) or type(r.value) is int)):
+                raise _No("compare rhs")
+            v = self.val(c.left)
+            if isinstance(r.value, str) and not self.is_str(v) and v[0] != "bval":
+                raise _No("compare types")
+            if type(r.value) is int and v[0] != "int":
+                raise _No("compare types")
+            return ("eq" if isinstance(c.ops[0], ast.Eq) else "ne", v, r.value)
+        v = self.val(c)
+        if v[0] in ("str", "qopt", "int", "bval"):
+            return ("truthy", v)
+        raise _No("condition")
+
+    def final(self, last):
         if isinstance(last, ast.Expr) and isinstance(last.value, ast.Call):
             return self.abort(last.value)
         if not isinstance(last, ast.Return) or last.value is None:
@@ -216,14 +297,27 @@ class _Fn:
             r = r.elts[0]
         v = self.val(r)
         if v[0] == "json1":
-            return ("json", v[1], status, headers)
+            return ("json", self.order(v[1]), status, headers)
         if v[0] in ("dict", "list"):
-            return ("json", v, status, headers)
-        if self.is_str(v) and not (v[0] == "qopt"):
+            return ("json", self.order(v), status, headers)
+        if self.is_str(v) and v[0] not in ("qopt", "bval"):
             return ("text", self.parts(v), status, headers)
-        if v[0] == "int" or (v[0] == "lit" and v[1] is not None and not isinstance(v[1], str)):
-            raise _No("non-str return")  # Flask raises TypeError for int returns
-        raise _No("return type")
+        if v[0] in ("qopt", "bval"):
+            raise _No("may return None")
+        raise _No("non-str return")  # Flask raises TypeError for int returns
+
+    def order(self, v):
+        """Flask's JSON provider sorts keys; Bottle (json.dumps) keeps source order."""
+        if self.fw != "flask":
+            return v
+        if v[0] == "dict":
+            return ("dict", sorted(((k, self.order(x)) for k, x in v[1]), key=lambda kv: kv[0]))
+        if v[0] == "list":
+            return ("list", [self.order(x) for x in v[1]])
+        if v[0] == "lit" and isinstance(v[1], (dict, list)):
+            import json as _j
+            return ("lit", _j.loads(_j.dumps(v[1], sort_keys=True)))
+        return v
 
     def abort(self, c):
         if _fname(c) != "abort" or not c.args or not isinstance(c.args[0], ast.Constant) or type(c.args[0].value) is not int:
@@ -235,6 +329,11 @@ class _Fn:
 
 _REASON = {400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed",
            409: "Conflict", 410: "Gone", 418: "I'm a teapot", 422: "Unprocessable Entity", 500: "Internal Server Error", 503: "Service Unavailable"}
+
+
+def _ends(stmts):
+    s = stmts[-1] if stmts else None
+    return isinstance(s, ast.Return) or (isinstance(s, ast.Expr) and isinstance(s.value, ast.Call) and _fname(s.value) == "abort") or isinstance(s, ast.Raise)
 
 
 def _fname(c):
@@ -301,12 +400,15 @@ def routes(root: str) -> list:
                     tr, why = None, ""
                     try:
                         rp, params, ints = _conv_path(path, fw)
-                        kind, v, status, headers = _Fn(params, ints, fw).body(node.body)
-                        if kind == "json" and rsemit.is_const(v) and status == 200 and not headers and not ints:
-                            tr = ("json", rsemit.const(v))
+                        fx = _Fn(params, ints, fw)
+                        node_ = fx.body(node.body)
+                        for m in methods:
+                            TREES[(m, rp, rel)] = (node_, ints)
+                        if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
+                            tr = ("json", rsemit.const(node_[1]))
                         else:
-                            tr = rsemit.response(kind, v, status, ints, "query", "None", headers)
-                    except _No as e:
+                            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=fw == "flask")
+                    except (_No, ValueError) as e:
                         rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
                         params = re.findall(r":(\w+)", rp)
                         why = str(e)
@@ -322,13 +424,15 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     os.makedirs(os.path.join(out, "src"), exist_ok=True)
     main = render_main([r[:5] for r in rts], laravel=False)
     main = main.replace("PHP(Laravel)", "Python(Flask/Bottle)").replace("(Laravel)", "(Flask/Bottle)").replace("unwrap_or(3002)", "unwrap_or(3004)")
+    # Bottle serialises with json.dumps (source key order); Flask sorts keys, which is serde_json's default
+    sj = '{ version = "1", features = ["preserve_order"] }' if any(r[5] == "bottle" for r in rts) else '"1"'
     extra = "".join('%s = "%s"\n' % (c, v) for c, v, mark in
                     (("getrandom", "0.2", "getrandom::"), ("http-body-util", "0.1", "http_body_util::")) if mark in main)
     with open(os.path.join(out, "Cargo.toml"), "w", encoding="utf-8", newline="\n") as f:
         f.write('[package]\nname = "pyweb-ported"\nversion = "0.1.0"\nedition = "2021"\n\n[workspace]\n\n[dependencies]\n'
                 'open-runo-poem-compat = { path = "%s/crates/open-runo-poem-compat" }\n'
                 'open-runo-poem-compat-macro = { path = "%s/crates/open-runo-poem-compat-macro" }\n'
-                '%sserde_json = "1"\ntokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }\n' % (rp, rp, extra))
+                '%sserde_json = %s\ntokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }\n' % (rp, rp, extra, sj))
     with open(os.path.join(out, "src", "main.rs"), "w", encoding="utf-8", newline="\n") as f:
         f.write(main)
     done = sum(1 for r in rts if r[3] is not None)

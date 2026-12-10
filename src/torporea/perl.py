@@ -31,7 +31,7 @@ class _Unsupported(Exception):
     pass
 
 
-_TOK = re.compile(r"""\s*(?:(?P<str>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?P<num>-?\d+(?:\.\d+)?)|(?P<param>\$c->(?:param|stash)\(\s*['"](\w+)['"]\s*\)|route_parameters->get\(\s*['"](\w+)['"]\s*\)|\bparam\(\s*['"](\w+)['"]\s*\)|query_parameters->get\(\s*['"](\w+)['"]\s*\))|(?P<var>\$\w+)|(?P<op>=>|[{}\[\],.()])|(?P<word>[A-Za-z_]\w*))""")
+_TOK = re.compile(r"""\s*(?:(?P<str>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?P<num>-?\d+(?:\.\d+)?)|(?P<param>\$c->(?:param|stash)\(\s*['"](\w+)['"]\s*\)|route_parameters->get\(\s*['"](\w+)['"]\s*\)|\bparam\(\s*['"](\w+)['"]\s*\)|query_parameters->get\(\s*['"](\w+)['"]\s*\)|body_parameters->get\(\s*['"](\w+)['"]\s*\)|\$c->req->json->\{\s*['"]?(\w+)['"]?\s*\})|(?P<var>\$\w+)|(?P<op>=>|[{}\[\],.()])|(?P<word>[A-Za-z_]\w*))""")
 
 
 def _toks(s: str):
@@ -43,7 +43,7 @@ def _toks(s: str):
         pos = m.end()
         k = m.lastgroup
         if k == "param":
-            out.append(("param", m.group(4) or m.group(5) or m.group(6) or m.group(7)))
+            out.append(("param", m.group(4) or m.group(5) or m.group(6) or m.group(7) or m.group(8) or m.group(9)))
         else:
             out.append((k, m.group(k)))
     return out

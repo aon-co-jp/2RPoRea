@@ -37,6 +37,7 @@ class _Gen:
         self.mn, self.params, self.ints, self.none_text = mn, params, ints, none_text
         self.query = []
         self.defs = []
+        self.jtype = {}  # JSON body key -> "i64" | "String" (decided by how the handler uses it)
 
     def _field(self, n):
         if not _ID.match(n) or n in _KW:
@@ -49,6 +50,17 @@ class _Gen:
             raise _No("query name clashes with a path parameter")
         if n not in self.query:
             self.query.append(n)
+        return "i.%s" % n
+
+    def j(self, n):
+        n = self._field(n)
+        if n in self.params:
+            raise _No("JSON key clashes with a path parameter")
+        if n in self.query:
+            raise _No("JSON key clashes with a query/form field")
+        if n not in self.jtype:
+            # only echoed or tested for truth: the original accepts any JSON type here, a typed input cannot
+            raise _No("JSON value of unknown type")
         return "i.%s" % n
 
     def int_(self, x):
@@ -73,6 +85,13 @@ class _Gen:
                 out.append("s.push_str(&i.%s);" % self._field(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
+            elif k == "json":
+                n, d = v
+                dd = rs(self.none_text if d is None else d)
+                if self.jtype.get(n) == "i64":
+                    out.append("s.push_str(&%s.map(|x| x.to_string()).unwrap_or_else(|| %s.to_string()));" % (self.j(n), dd))
+                else:
+                    out.append("s.push_str(%s.as_deref().unwrap_or(%s));" % (self.j(n), dd))
             elif k in ("query", "form"):
                 # a form field arrives as one more Option<String> input field (Connect sends one JSON object)
                 n, d = v
@@ -104,6 +123,9 @@ class _Gen:
             return "String", self.string(v[1])
         if k == "int":
             return "i64", self.int_(v[1])
+        if k == "bval" and v[1] == "json":
+            e = self.j(v[2])
+            return "Option<%s>" % self.jtype[v[2]], "%s.clone()" % e
         if k == "qopt" or (k == "bval" and v[1] == "form"):
             return "Option<String>", "%s.clone()" % self.q(v[1] if k == "qopt" else v[2])
         if k == "list":
@@ -143,8 +165,18 @@ class _Gen:
                 return "%s.as_deref().is_some_and(|t| !t.is_empty())" % self.q(v[1] if v[0] == "qopt" else v[2])
             if v[0] == "str":
                 return "!%s.is_empty()" % self.string(v[1])
+            if v[0] == "bval" and v[1] == "json":
+                e = self.j(v[2])
+                return ("%s.is_some_and(|n| n != 0)" if self.jtype[v[2]] == "i64" else "%s.as_deref().is_some_and(|t| !t.is_empty())") % e
             raise _No("truthy")
         lit = c[2]
+        if v[0] == "bval" and v[1] == "json":
+            e = self.j(v[2])
+            want = "i64" if isinstance(lit, int) and not isinstance(lit, bool) else "String"
+            if self.jtype[v[2]] != want:
+                raise _No("JSON value used as two types")
+            e = "(%s == Some(%di64))" % (e, lit) if want == "i64" else "(%s.as_deref() == Some(%s))" % (e, rs(lit))
+            return e if k == "eq" else "!" + e
         if isinstance(lit, int) and not isinstance(lit, bool):
             if v[0] != "int":
                 raise _No("int compare")
@@ -166,9 +198,28 @@ def _lift(x):
     return ("lit", x)
 
 
+def _json_types(node, out):
+    """Type JSON body keys by use: compared with an int literal -> i64; compared with a string or joined into
+    text -> String. A key used both ways is left out (the action is then 501)."""
+    def put(k, ty):
+        out[k] = ty if out.get(k, ty) == ty else None
+    if isinstance(node, tuple):
+        if len(node) == 3 and node[0] in ("eq", "ne") and isinstance(node[1], tuple) and node[1][:2] == ("bval", "json"):
+            lit = node[2]
+            put(node[1][2], "i64" if isinstance(lit, int) and not isinstance(lit, bool) else "String")
+        if len(node) == 2 and node[0] == "json" and isinstance(node[1], tuple) and len(node[1]) == 2 and isinstance(node[1][0], str):
+            put(node[1][0], "String")  # a text part ("json", (key, default))
+        for x in node:
+            _json_types(x, out)
+    elif isinstance(node, list):
+        for x in node:
+            _json_types(x, out)
+    return out
+
+
 def _leaves(node):
     if node[0] == "jguard":
-        raise _No("JSON body")
+        return _leaves(node[2])  # a Connect input is always JSON, so the 415/500 check never fires
     if node[0] == "if":
         return _leaves(node[2]) + _leaves(node[3])
     return [node]
@@ -205,6 +256,9 @@ def emit_tree(mn, path, node, ints, none_text):
     try:
         for p in params:
             g._field(p)
+        for n, ty in _json_types(node, {}).items():
+            if ty:
+                g.jtype[g._field(n)] = ty
         oks = [l for l in _leaves(node) if l[0] != "abort" and l[2] < 400]
         statuses = {l[2] for l in oks} or {200}
         if any(not 200 <= s < 300 for s in statuses):
@@ -237,6 +291,8 @@ def emit_tree(mn, path, node, ints, none_text):
             return "Ok(%s)" % e
 
         def walk(n):
+            if n[0] == "jguard":
+                return walk(n[2])
             if n[0] == "if":
                 return "if %s { %s } else { %s }" % (g.cond(n[1]), walk(n[2]), walk(n[3]))
             return leaf(n)
@@ -249,7 +305,8 @@ def emit_tree(mn, path, node, ints, none_text):
             for n in ints)
     except _No:
         return None
-    fields = ["%s: String" % p for p in params] + ["%s: Option<String>" % q for q in g.query]
+    fields = ["%s: String" % p for p in params] + ["%s: Option<String>" % q for q in g.query] \
+        + ["%s: Option<%s>" % (n, ty) for n, ty in g.jtype.items()]
     defs = list(g.defs)
     if fields:
         tin = mn + "In"

@@ -72,6 +72,14 @@ def echo():
     return jsonify(n=None), 422
 
 
+@app.post("/score")
+def score():
+    data = request.get_json()
+    if data.get("level") == 3:
+        return f"max for {data.get('user')}"
+    return f"level for {data.get('user')}"
+
+
 from views import api  # noqa: E402
 
 app.register_blueprint(api, url_prefix="/api")

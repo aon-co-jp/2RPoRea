@@ -276,7 +276,7 @@ class _Fn:
             v = self.val(c.left)
             if isinstance(r.value, str) and not self.is_str(v) and v[0] != "bval":
                 raise _No("compare types")
-            if type(r.value) is int and v[0] != "int":
+            if type(r.value) is int and v[0] != "int" and v[:2] != ("bval", "json"):
                 raise _No("compare types")
             return ("eq" if isinstance(c.ops[0], ast.Eq) else "ne", v, r.value)
         v = self.val(c)

@@ -455,3 +455,19 @@
 - Adopted: a gate that returns false without rendering gives 404 (matches what is already implemented); `get_json()` gives 415 for a non-JSON Content-Type (Werkzeug 2.3 and later; already implemented).
 - Not adopted, and why: (a) Mojolicious's not_found HTML page for the gate 404. It is a template in Mojolicious itself (Artistic License 2.0), we do not copy external code, and its content changes with the version and with development/production mode, so the body stays `Not Found`. (b) The gate stash. As the sources show, stash values can be overwritten by the route's `to`, so some forms cannot be decided statically; to avoid a wrong translation it stays unsupported (501). (c) Whether `after_request` also applies to error responses such as `abort` could not be confirmed in the official docs this time; we add the headers based on Flask's dispatch flow (error responses also pass through the final step). (d) A GitHub search with gh found no similar Flask-to-Rust converter.
 - Open: JSON bodies in Reaxt (how to type the values is undecided).
+
+## 2026-12-10 Reaxt での JSON 本文 / JSON bodies in Reaxt
+
+**日本語**
+- Flask・Bottle の JSON 本文の値(`request.get_json().get(k)` など)を、Reaxt アクションの入力のフィールドとして受けるようにした。型は使い方で決める: 整数と比べる値は `Option<i64>`、文字列と比べる値や文字列に埋め込む値は `Option<String>`。比べず返すだけ・真偽を見るだけの値は、元はどの型でも受けるため型が決まらず、安全のため 501 のまま。両方の使い方をする値も 501。
+- RPoem 側も、JSON の値と整数の比較(`data.get('n') == 3`)を訳すようにした(Python と同じく 3 と 3.0 は等しく、文字列 "3" とは等しくない)。
+- Connect の入力は常に JSON なので、Reaxt 側では 415/500 の判定は出ない。
+- 実測(WSL): RPoem の `POST /score` は `{"level":3}`→`max for Al`、`3.0`→同じ、`"3"`→`level for Al`、なし→`level for Al`。Reaxt の `Score` は `{"level":3,"user":"Al"}`→`"max for Al"`、`{"level":1}`→`"level for Al"`、`{}`→`"level for None"`、`{"level":"3"}`→400 invalid_argument。既存の見本も再確認した。pytest 153件成功。
+- 差: Reaxt では型の違う値(例: 整数の所に文字列)は 400 になる(元の Flask は比較が偽になるだけ)。
+
+**English**
+- JSON body values in Flask and Bottle (such as `request.get_json().get(k)`) are now received as input fields of the Reaxt action. The type comes from how the value is used: compared with an int -> `Option<i64>`; compared with a string or put into text -> `Option<String>`. A value that is only echoed or tested for truth accepts any JSON type in the original, so its type cannot be fixed and the action stays 501 for safety; a value used both ways is also 501.
+- The RPoem side now also translates comparing a JSON value with an int (`data.get('n') == 3`); as in Python, 3 and 3.0 are equal and the string "3" is not.
+- A Connect input is always JSON, so the 415/500 checks never fire on the Reaxt side.
+- Measured (WSL): RPoem `POST /score` gives `max for Al` for `{"level":3}` and for `3.0`, and `level for Al` for `"3"` and when absent. Reaxt `Score` gives `"max for Al"` for `{"level":3,"user":"Al"}`, `"level for Al"` for `{"level":1}`, `"level for None"` for `{}`, and 400 invalid_argument for `{"level":"3"}`. The existing samples were rechecked. 153 pytest tests pass.
+- Difference: in Reaxt a value of the wrong type (such as a string where an int is expected) gives 400; in Flask the comparison is simply false.

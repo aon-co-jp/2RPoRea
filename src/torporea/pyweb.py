@@ -461,7 +461,23 @@ def _hook_tree(fn, fw):
     return fx.body(list(fn.body))
 
 
-def _translate(fn, methods, path, fw, rel, out, hooks=()):
+def _handle_errors(node, handlers, fw):
+    """Flask @errorhandler(N): an abort(N) leaf answers with the handler's response instead."""
+    if node[0] == "if":
+        return ("if", node[1], _handle_errors(node[2], handlers, fw), _handle_errors(node[3], handlers, fw))
+    if node[0] == "jguard":
+        return ("jguard", node[1], _handle_errors(node[2], handlers, fw)) + tuple(node[3:])
+    if node[0] == "abort" and node[2] in handlers:
+        h = handlers[node[2]]
+        try:
+            fx = _Fn([], [], fw)
+            return fx.body(list(h.body))
+        except _No as e:
+            raise _No("errorhandler %s: %s" % (h.name, e))
+    return node
+
+
+def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
     tr, why = None, ""
     try:
         rp, params, ints = _conv_path(path, fw)
@@ -478,6 +494,8 @@ def _translate(fn, methods, path, fw, rel, out, hooks=()):
                 node_ = _splice(_hook_tree(h, fw), node_)
             except _No as e:
                 raise _No("before_request hook %s: %s" % (h.name, e))
+        if errors:
+            node_ = _handle_errors(node_, errors, fw)
         added = []
         for kind, h in reversed([x for x in hooks if x[0] == "after"]):  # Flask runs after_request in reverse order
             try:
@@ -567,6 +585,25 @@ def routes(root: str) -> list:
                         hooks.setdefault(owner, []).append((d.args[0].value.split("_")[0], node))
     app_hooks = [h for o, hs in hooks.items() if o not in bp_names and fw_of.get(o) == "flask" for h in hs]
 
+    errs = {}  # owner -> {status: handler}; app_errorhandler / app-level handlers apply everywhere
+    for _, fw, tree in files:
+        if fw != "flask":
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in ("errorhandler", "app_errorhandler") \
+                            and isinstance(d.func.value, ast.Name) and len(d.args) == 1 and isinstance(d.args[0], ast.Constant) \
+                            and type(d.args[0].value) is int:
+                        o = None if d.func.attr == "app_errorhandler" or d.func.value.id not in bp_names else d.func.value.id
+                        errs.setdefault(o, {})[d.args[0].value] = node
+
+    def errors_for(owner):
+        e = dict(errs.get(None, {}))
+        if owner in bp_names:
+            e.update(errs.get(owner, {}))  # a blueprint's own handler wins for its routes
+        return e
+
     def hooks_for(owner):
         if fw_of.get(owner) == "flask" or owner in bp_names:
             return app_hooks + (hooks.get(owner, []) if owner in bp_names else [])
@@ -582,7 +619,7 @@ def routes(root: str) -> list:
                     owner = d.func.value.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
                     fake = type("F", (), {"decorator_list": [d]})
                     for methods, path in _decorated(fake, fw):
-                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner))
+                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner), errors_for(owner))
             if isinstance(node, ast.Call) and _fname(node) == "add_url_rule" and node.args                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 vf = next((k.value for k in node.keywords if k.arg == "view_func"), None)
                 cls = vf.func.value.id if isinstance(vf, ast.Call) and isinstance(vf.func, ast.Attribute) and vf.func.attr == "as_view" and isinstance(vf.func.value, ast.Name) else None
@@ -591,7 +628,7 @@ def routes(root: str) -> list:
                     path = _join(prefix.get(owner, ""), node.args[0].value)
                     for m in views[cls].body:
                         if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in _METHODS:
-                            _translate(m, [m.name.upper()], path, fw, rel, out, hooks_for(owner))
+                            _translate(m, [m.name.upper()], path, fw, rel, out, hooks_for(owner), errors_for(owner))
     return out
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import re
 
+from . import rsemit
 from .php import _balanced, render_main
 
 _ROUTE = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?(['\"])(.*?)\2\s*(?:,|=>)\s*sub\s*(?:\([^)]*\)\s*)?\{", re.M)
@@ -30,7 +31,7 @@ class _Unsupported(Exception):
     pass
 
 
-_TOK = re.compile(r"""\s*(?:(?P<str>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?P<num>-?\d+(?:\.\d+)?)|(?P<param>\$c->(?:param|stash)\(\s*['"](\w+)['"]\s*\)|route_parameters->get\(\s*['"](\w+)['"]\s*\)|\bparam\(\s*['"](\w+)['"]\s*\))|(?P<var>\$\w+)|(?P<op>=>|[{}\[\],.()])|(?P<word>[A-Za-z_]\w*))""")
+_TOK = re.compile(r"""\s*(?:(?P<str>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?P<num>-?\d+(?:\.\d+)?)|(?P<param>\$c->(?:param|stash)\(\s*['"](\w+)['"]\s*\)|route_parameters->get\(\s*['"](\w+)['"]\s*\)|\bparam\(\s*['"](\w+)['"]\s*\)|query_parameters->get\(\s*['"](\w+)['"]\s*\))|(?P<var>\$\w+)|(?P<op>=>|[{}\[\],.()])|(?P<word>[A-Za-z_]\w*))""")
 
 
 def _toks(s: str):
@@ -42,7 +43,7 @@ def _toks(s: str):
         pos = m.end()
         k = m.lastgroup
         if k == "param":
-            out.append(("param", m.group(4) or m.group(5) or m.group(6)))
+            out.append(("param", m.group(4) or m.group(5) or m.group(6) or m.group(7)))
         else:
             out.append((k, m.group(k)))
     return out
@@ -73,21 +74,27 @@ class _P:
         return k, val
 
     def literal(self):
+        """Returns an rsemit value tree (constants as ("lit", x))."""
         k, v = self.peek()
+        if k in ("param", "var") or (k == "str" and self._concat_ahead()):
+            parts = self.text()
+            if len(parts) == 1 and parts[0][0] == "query":
+                return ("qopt", parts[0][1][0])  # a missing param is undef -> JSON null
+            return ("str", parts)
         if v == "{":
             self.take()
-            d = {}
+            d = []
             while self.peek()[1] != "}":
                 kk, kv = self.take()
                 key = _unquote(kv) if kk == "str" else kv if kk in ("word", "num") else None
                 if key is None:
                     raise _Unsupported("hash key")
                 self.take("=>")
-                d[key] = self.literal()
+                d.append((key, self.literal()))
                 if self.peek()[1] == ",":
                     self.take(",")
             self.take("}")
-            return d
+            return ("dict", d)
         if v == "[":
             self.take()
             a = []
@@ -96,17 +103,20 @@ class _P:
                 if self.peek()[1] == ",":
                     self.take(",")
             self.take("]")
-            return a
+            return ("list", a)
         if k == "num":
             self.take()
-            return float(v) if "." in v else int(v)
+            return ("lit", float(v) if "." in v else int(v))
         if k == "str":
             self.take()
-            return _unquote(v)
+            return ("lit", _unquote(v))
         if k == "word" and v == "undef":
             self.take()
-            return None
+            return ("lit", None)
         raise _Unsupported(str(v))
+
+    def _concat_ahead(self):
+        return self.i + 1 < len(self.t) and self.t[self.i + 1][1] == "."
 
     def text(self):
         parts = []
@@ -116,6 +126,9 @@ class _P:
                 parts.append(("lit", _unquote(v)))
             elif k == "param" and v in self.params:
                 parts.append(("param", v))
+            elif k == "param":
+                # Mojolicious param() / Dancer param()/query_parameters: not a placeholder, so the query (or form body)
+                parts.append(("query", (v, "")))
             elif k == "var" and v[1:] in self.env:
                 parts.extend(self.env[v[1:]])
             else:
@@ -144,26 +157,52 @@ def _split(b: str):
     return [x for x in out if x]
 
 
-def _last(b: str, params: list, env: dict):
+def _wrap(kind, val, status):
+    """Old shapes for constants (kept for compatibility), rsemit raw code for dynamic values."""
+    if kind == "text" and all(k == "lit" for k, _ in val):
+        tr = ("text", val)
+    elif kind == "text":
+        # placeholders are percent-decoded by Mojolicious/Dancer; undef prints as ""
+        tr = rsemit.response("text", val, 200, (), "input", "")
+    elif rsemit.is_const(val):
+        tr = ("json", rsemit.const(val))
+    else:
+        tr = rsemit.response("json", val, 200, (), "input", "")
+    return tr if status == 200 else ("status", status, tr)
+
+
+def _last(b: str, params: list, env: dict, status: int = 200, serializer: bool = False):
     m = re.fullmatch(r"(?:return\s+)?\$\w+->render\s*\(\s*(text|json)\s*=>\s*(.*)\)", b, re.S)
     if m:
         p = _P(m.group(2), params, env)
-        r = ("text", p.text()) if m.group(1) == "text" else ("json", p.literal())
+        val = p.text() if m.group(1) == "text" else p.literal()
         if p.peek()[1] == ",":
-            return None  # extra render options (status => ...) are not translated
-        return r if p.done() else None
+            p.take(",")
+            k, w = p.take()
+            if w != "status":
+                return None  # other render options are not translated
+            p.take("=>")
+            k, n = p.take()
+            if k != "num" or not 100 <= int(n) <= 599:
+                return None
+            status = int(n)
+        return _wrap(m.group(1), val, status) if p.done() else None
     m = re.fullmatch(r"(?:return\s+)?(?:to_json|encode_json)\s*\(?\s*(.*?)\s*\)?", b, re.S)
     if m and re.match(r"(?:return\s+)?(?:to_json|encode_json)", b):
         p = _P(m.group(1), params, env)
         v = p.literal()
-        return ("json", v) if p.done() else None
+        return _wrap("json", v, status) if p.done() else None
     m = re.fullmatch(r"(?:return\s+)?(.*)", b, re.S)
+    if serializer and m.group(1).lstrip()[:1] in ("{", "["):
+        p = _P(m.group(1), params, env)
+        v = p.literal()
+        return _wrap("json", v, status) if p.done() else None
     p = _P(m.group(1), params, env)
-    r = ("text", p.text())
-    return r if p.done() else None
+    r = p.text()
+    return _wrap("text", r, status) if p.done() else None
 
 
-def translate(body: str, params: list):
+def translate(body: str, params: list, serializer: bool = False):
     """Zero or more `my $x = EXPR;` (text EXPR only), then one translatable final statement."""
     b = re.sub(r"(?m)#.*$", "", body)
     b = re.sub(r"^\s*my\s*\(?\s*\$\w+\s*\)?\s*=\s*(?:shift|@_)\s*;", "", b).strip()
@@ -171,8 +210,13 @@ def translate(body: str, params: list):
     if not stmts:
         return None
     env = {}
+    status = 200
     try:
         for st in stmts[:-1]:
+            ms = re.fullmatch(r"status\s*\(?\s*(\d{3})\s*\)?", st)
+            if ms and 100 <= int(ms.group(1)) <= 599:  # Dancer `status 404;`
+                status = int(ms.group(1))
+                continue
             m = re.fullmatch(r"my\s+\$(\w+)\s*=\s*(.+)", st, re.S)
             if not m:
                 return None
@@ -181,7 +225,7 @@ def translate(body: str, params: list):
             if not p.done():
                 return None
             env[m.group(1)] = parts
-        return _last(stmts[-1], params, env)
+        return _last(stmts[-1], params, env, status, serializer)
     except (_Unsupported, UnicodeError, ValueError):
         return None
 
@@ -199,13 +243,14 @@ def routes(root: str) -> list:
                 continue
             t = re.sub(r"(?ms)^=\w+.*?^=cut\s*$", "", t)  # POD
             rel = os.path.relpath(p, root).replace("\\", "/")
+            ser = bool(re.search(r"^\s*set\s+serializer\s*=>\s*['\"]JSON['\"]", t, re.M))
             for m in _ROUTE.finditer(t):
                 meth = {"del": "DELETE", "any": "ANY"}.get(m.group(1), m.group(1).upper())
                 path = re.sub(r"<(\w+)>", r":\1", m.group(3))
                 path = re.sub(r"[:*](\w+)", r":\1", path)
                 params = re.findall(r":(\w+)", path)
                 e = _balanced(t, m.end() - 1)
-                tr = translate(t[m.end():e - 1], params) if e else None
+                tr = translate(t[m.end():e - 1], params, ser) if e else None
                 for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
                     out.append((mm, path, params, tr, rel))
     return out
@@ -225,4 +270,5 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
         f.write(main)
     done = sum(1 for r in rts if r[3] is not None)
     return {"routes": len(rts), "translated": done, "todo": len(rts) - done,
-            "patch": sum(1 for r in rts if r[0] == "PATCH")}
+            "patch": sum(1 for r in rts if r[0] == "PATCH"),
+            "untranslated": [(r[0], r[1], r[4], "") for r in rts if r[3] is None]}

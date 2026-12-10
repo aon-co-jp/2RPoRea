@@ -1,0 +1,47 @@
+from flask import Flask, abort, jsonify, request
+
+app = Flask(__name__)
+
+
+@app.route("/")
+def index():
+    return "Welcome"
+
+
+@app.get("/hello/<name>")
+def hello(name):
+    return f"Hello, {name}!"
+
+
+@app.route("/items/<int:item_id>")
+def item(item_id):
+    q = request.args.get("q")
+    return jsonify(id=item_id, next=item_id + 1, q=q)
+
+
+@app.get("/search")
+def search():
+    term = request.args.get("q", "")
+    page = request.args.get("page", 1, type=int)
+    return {"q": term, "page": page, "label": "page " + str(page)}
+
+
+@app.route("/items", methods=["POST"])
+def create():
+    return "created", 201, {"X-Kind": "item"}
+
+
+@app.get("/status")
+def status():
+    return jsonify({"ok": True, "tags": ["a", "b"], "nil": None})
+
+
+@app.get("/gone")
+def gone():
+    abort(410)
+
+
+@app.get("/db")
+def db():
+    rows = load_rows()
+    return jsonify(rows)

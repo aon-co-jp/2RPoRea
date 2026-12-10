@@ -596,6 +596,8 @@ def _has_rs(kind: str, key: str) -> str:
 
 
 def _leaf_rs(tr) -> str:
+    if tr[0] == "raw":  # pre-rendered by rsemit (Flask/Bottle/Perl)
+        return tr[1]
     if tr[0] == "hdr":
         sets = " ".join("r.headers_mut().insert(%s, %s.parse().unwrap());" % (_rs_str(k.lower()), _rs_str(v)) for k, v in tr[1])
         return "{ let mut r = { %s }; %s r }" % (_leaf_rs(tr[2]), sets)
@@ -2526,6 +2528,8 @@ fn form_decode(s: &str) -> String {
 
 
 def _uses_input(tr) -> bool:
+    if tr[0] == "raw":
+        return tr[2]
     if tr[0] == "if":
         return _uses_input(tr[4]) or _uses_input(tr[5])
     if tr[0] == "ifhas":

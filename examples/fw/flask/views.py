@@ -29,3 +29,9 @@ def check_token():
 @api.get("/whoami")
 def whoami():
     return {"agent": request.headers.get("User-Agent", "unknown")}
+
+
+@api.post("/data")
+def data():
+    body = request.get_json()
+    return {"got": body.get("v")}

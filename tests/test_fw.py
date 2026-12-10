@@ -27,8 +27,9 @@ def test_flask_routes():
     assert "parse::<i64>().ok()).unwrap_or(1i64)" in search and '"page "' in search
     create = rs[("POST", "/items")][1]
     assert "from_u16(201)" in create and '"x-kind"' in create
-    assert rs[("GET", "/status")] == ("json", {"ok": True, "tags": ["a", "b"], "nil": None})
-    assert "from_u16(410)" in rs[("GET", "/gone")][1]
+    st = rs[("GET", "/status")][1]
+    assert '"x-app"' in st and '"flask-sample"' in st  # @app.after_request header on every response
+    assert "from_u16(410)" in rs[("GET", "/gone")][1] and '"x-app"' in rs[("GET", "/gone")][1]
     assert rs[("GET", "/db")] is None
 
 
@@ -81,7 +82,7 @@ def test_branches_and_bodies():
     greet = rs[("GET", "/greet")][1]
     assert greet.count("if ") >= 2 and "from_u16(400)" in greet and "from_u16(403)" in greet
     echo = rs[("POST", "/api/echo")][1]
-    assert 'bjson.get("n")' in echo and "UNSUPPORTED_MEDIA_TYPE" in echo and "from_u16(422)" in echo
+    assert 'bjson.get("n")' in echo and "from_u16(415)" in echo and "from_u16(422)" in echo
     assert 'bform.get("title")' in rs[("POST", "/form")][1]
     # Bottle request.json has no 415 check (Bottle gives None for non-JSON bodies)
     assert "UNSUPPORTED_MEDIA_TYPE" not in _by(pyweb.routes(os.path.join(EX, "bottle")))[("POST", "/api/echo")][1]
@@ -110,7 +111,7 @@ def test_reaxt_actions(tmp_path):
     assert lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id") is None
     # form fields become Option<String> inputs; JSON bodies (any type) stay 501
     form = lit[("POST", "/form")]("Form", "C", "/form")
-    assert "title: Option<String>" in form[0][0] and "Ok((201," in form[2]
+    assert "title: Option<String>" in form[0][0] and "ActionReply::status(201," in form[2] and ".header(\"X-App\"" in form[2]
     assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None
     out = tmp_path / "o"
     assert run(os.path.join(EX, "mojolicious"), str(out), rpoem_path="F:/RPoem") == 0
@@ -129,7 +130,7 @@ def test_blueprint_and_methodview():
 
 def test_bottle_json_500_and_mojo_json_only():
     b = _by(pyweb.routes(os.path.join(EX, "bottle")))[("POST", "/api/echo")][1]
-    assert "INTERNAL_SERVER_ERROR" in b
+    assert "from_u16(500)" in b and "from_u16(415)" not in b
     m = _by(perl.routes(os.path.join(EX, "mojolicious")))[("POST", "/api/echo")][1]
     assert "let jct = " in m and "if jct" in m
 
@@ -154,3 +155,14 @@ def test_bottle_mount_and_app_hook(tmp_path):
         "@app.before_request\ndef bad():\n    log(request)\n", encoding="utf-8")
     rs = pyweb.routes(str(tmp_path))
     assert rs[0][3] is None and "before_request hook" in rs[0][6]
+
+
+def test_after_request_and_bottle_hooks():
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    data = rs[("POST", "/api/data")][1]
+    # the blueprint token check comes before the 415 check of get_json()
+    assert data.index("from_u16(401)") < data.index("from_u16(415)")
+    b = _by(pyweb.routes(os.path.join(EX, "bottle")))
+    hi = b[("GET", "/sub/hi")][1]
+    assert "from_u16(403)" in hi and '"bottle-sample"' not in hi  # mounted app keeps its own hooks
+    assert '"bottle-sample"' in b[("GET", "/")][1]

@@ -203,3 +203,9 @@ def test_reaxt_mojo_json_text():
 def test_bottle_merge_uses_parent_hooks():
     b = _by(pyweb.routes(os.path.join(EX, "bottle")))
     assert '"bottle-sample"' in b[("GET", "/extra")][1]
+
+
+def test_flask_errorhandler():
+    rs = _by(pyweb.routes(os.path.join(EX, "flask")))
+    g = rs[("GET", "/greet")][1]
+    assert "no entry" in g and "from_u16(403)" in g

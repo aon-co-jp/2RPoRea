@@ -558,3 +558,17 @@ pip install .                      # 開発中 / under development
 - Measured (WSL): Bottle `/extra` returns `extra` with `x-app: bottle-sample` (the parent's after_request); the mounted child `/sub/hi?k=1` does not get it. The existing samples were rechecked. 155 pytest tests pass.
 - Research (sources): the Bottle API says `merge` keeps each route's owner (Route.app is unchanged), and that a parent's plugins do not apply to a mounted child's routes; see also the changelog (URLs in the Japanese section above).
 - Adopted: merge adds no prefix. Caveat: that merged routes run the parent's hooks is a judgement based on Bottle's code flow (the app handling the request calls the hooks); the official docs do not state it, so it is recorded as unconfirmed. Plugins are out of scope for the conversion.
+
+## 2026-12-10 Flask の errorhandler / Flask errorhandler
+
+**日本語**
+- `@app.errorhandler(N)`・`@bp.errorhandler(N)`・`@bp.app_errorhandler(N)` に対応した(状態コードの数値のみ)。経路やフックの `abort(N)` は、その関数の応答に置き換える。Blueprint の経路では Blueprint の関数が先、無ければアプリの関数。関数の返す状態をそのまま使う(状態を書かなければ 200、Flask と同じ)。訳せない関数があると、`abort(N)` を持つ経路は 501。
+- 実測(WSL): `/greet?name=admin` は 403 `{"error":"no entry"}` + `x-app`、Reaxt の `GetGreet {"name":"admin"}` は 403 `{"code":"permission_denied","message":"no entry"}`。既存の見本も再確認した。pytest 156件成功。
+- 調査(出典): Flask のエラー処理 https://flask.palletsprojects.com/errorhandling/ (Blueprint の 404 ハンドラーは、経路が決まる前の 404 には効かない。`app_errorhandler` は全要求に効く)、https://sources.debian.org/src/flask/3.1.3-1/docs/errorhandling.rst 、テスト https://sources.debian.org/src/flask/3.1.3-1/tests/test_user_error_handler.py 。
+- 取り入れなかった点・未了: 例外クラスへのハンドラー、引数 `e` を使う関数(`e.description` など)は 501。経路に一致しない URL の 404 と int 変換子の 404 には、アプリの 404 ハンドラーをまだ使わない(生成サーバーの共通の 404 を通るため)。
+
+**English**
+- `@app.errorhandler(N)`, `@bp.errorhandler(N)` and `@bp.app_errorhandler(N)` are supported (numeric status codes only). An `abort(N)` in a route or hook is replaced by that function's response. For a Blueprint route the Blueprint's function wins, then the app's. The status the function returns is used as is (200 when none is given, as in Flask). If the function cannot be translated, routes with `abort(N)` are 501.
+- Measured (WSL): `/greet?name=admin` gives 403 `{"error":"no entry"}` with `x-app`; Reaxt `GetGreet {"name":"admin"}` gives 403 `{"code":"permission_denied","message":"no entry"}`. The existing samples were rechecked. 156 pytest tests pass.
+- Research (sources): Flask error handling (a Blueprint 404 handler does not apply to the 404 raised before routing picks a Blueprint; `app_errorhandler` applies to every request), plus the errorhandling docs source and the Flask test file (URLs in the Japanese section above).
+- Not adopted / open: handlers for exception classes and functions that use the `e` argument (such as `e.description`) are 501. The app's 404 handler is not yet used for unmatched URLs or the int-converter 404 (those go through the generated server's shared 404).

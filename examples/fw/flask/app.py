@@ -85,6 +85,11 @@ from views import api  # noqa: E402
 app.register_blueprint(api, url_prefix="/api")
 
 
+@app.errorhandler(403)
+def forbidden(e):
+    return {"error": "no entry"}, 403
+
+
 @app.after_request
 def stamp(resp):
     resp.headers["X-App"] = "flask-sample"

@@ -433,3 +433,25 @@
 - The body of `under '/p' => sub ($c) { ... }` is translated when it is `return 1;`, or `return 1 if|unless COND;` (COND compares `$c->param('k')` or `$c->req->headers->header('X')` with a string via `eq`/`ne`), optionally one `$c->render(...)`, and a final `return undef;` (`return;` and `return 0;` also work). When the condition holds the route runs; otherwise the rendered response, or 404 without a render. Other gates (such as `session`) stay 501.
 - Measured (WSL): `/vip/hello` gives 401 `{"error":"denied"}` without a token and `vip Al` with `X-Token: t1`; `/key/x` gives 404 without `k` and `key ok` with `?k=ok`. The existing samples were rechecked. 152 pytest tests pass.
 - Differences: the gate's 404 body is `Not Found` (Mojolicious renders its not_found HTML page). Gates that put values in the `stash`, and two gates in a row, are not handled. Routes behind a header-reading gate are 501 on the Reaxt side.
+
+## 2026-12-10 調査と出典 / Research and sources
+
+**日本語**
+- 調べたこと: Mojolicious の `under` が偽を返したときの動き、stash、Flask の `get_json()` の 415 と `after_request`、GitHub で同種の変換器(Flask から Rust へ等)。
+- 出典:
+  - Mojolicious Routing ガイド https://docs.mojolicious.org/Mojolicious/Guides/Routing / https://metacpan.org/pod/Mojolicious::Guides::Routing
+  - `under` は 1 を返すと次へ進む(Google Groups) https://groups.google.com/g/mojolicious/c/dPxnLd8LzA4
+  - `under` で render して undef を返すと 404 になる例 https://gist.github.com/eviltik/c55dcaf376867b51bb3d
+  - `under` で入れた stash が `to` の値で上書きされる話 https://groups.google.com/g/mojolicious/c/J1xplTMExDE/m/grshwXsRBQAJ
+  - Controller.pm(出力が無いと `reply->not_found`)https://sources.debian.org/src/libmojolicious-perl/7.21%2Bdfsg-1/lib/Mojolicious/Controller.pm
+  - Flask のエラー処理 https://flask.palletsprojects.com/errorhandling/ 、`get_json` の 415 の解説 https://mojoauth.com/dev-guides/parse-and-generate-json-with-flask
+- 取り入れた点: 関所が render せず偽を返すと 404(実装済みの動きと一致)。`get_json()` は Content-Type が JSON でないと 415(Werkzeug 2.3 以降、実装済み)。
+- 取り入れなかった点と理由: (a) 関所の 404 を Mojolicious の not_found の HTML ページにすること。ページは Mojolicious 本体のテンプレート(Artistic License 2.0)で、丸写しはしない方針。版や開発/本番モードでも中身が変わるため、本文は `Not Found` のまま。(b) 関所の stash。上の出典のとおり、stash は経路の `to` で上書きされることがあり、静的に正しく決められない形がある。誤訳を避けて未対応(501)のまま。(c) `after_request` が `abort` などのエラー応答にも付くかは、公式文書では今回確かめられなかった。Flask の処理の流れ(エラー応答も最後の処理を通る)に基づいて付けている。(d) GitHub 検索(gh)では Flask→Rust の同種の変換器は見つからなかった。
+- 未了: Reaxt での JSON 本文(値の型の決め方が未決)。
+
+**English**
+- Researched: what Mojolicious does when an `under` callback returns false, the stash, Flask `get_json()` 415 and `after_request`, and similar converters on GitHub (such as Flask to Rust).
+- Sources: the URLs listed in the Japanese section above (Mojolicious Routing guide, Google Groups threads, a gist, Controller.pm, the Flask error-handling docs, and a `get_json` 415 explainer).
+- Adopted: a gate that returns false without rendering gives 404 (matches what is already implemented); `get_json()` gives 415 for a non-JSON Content-Type (Werkzeug 2.3 and later; already implemented).
+- Not adopted, and why: (a) Mojolicious's not_found HTML page for the gate 404. It is a template in Mojolicious itself (Artistic License 2.0), we do not copy external code, and its content changes with the version and with development/production mode, so the body stays `Not Found`. (b) The gate stash. As the sources show, stash values can be overwritten by the route's `to`, so some forms cannot be decided statically; to avoid a wrong translation it stays unsupported (501). (c) Whether `after_request` also applies to error responses such as `abort` could not be confirmed in the official docs this time; we add the headers based on Flask's dispatch flow (error responses also pass through the final step). (d) A GitHub search with gh found no similar Flask-to-Rust converter.
+- Open: JSON bodies in Reaxt (how to type the values is undecided).

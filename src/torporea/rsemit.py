@@ -155,7 +155,10 @@ def _cond(e, c):
         return "!%s.is_empty()" % e.string(v[1])
     # eq / ne against a literal string or int
     lit = c[2]
-    if isinstance(lit, int) and not isinstance(lit, bool):
+    if isinstance(lit, int) and not isinstance(lit, bool) and v[0] == "bval":
+        # Python `x == 3` for a JSON value: equal numbers (3 or 3.0; bools are not numbers in JSON)
+        expr = "%s.is_some_and(|x| x.as_f64() == Some(%d.0))" % (e._b(v[1], v[2]), lit)
+    elif isinstance(lit, int) and not isinstance(lit, bool):
         if v[0] != "int":
             raise ValueError("int compare")
         expr = "(%s == %di64)" % (e.int_(v[1]), lit)

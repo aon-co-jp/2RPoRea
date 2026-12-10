@@ -181,3 +181,12 @@ def test_mojo_under_gate_body():
     assert "h_x_token" in vip and "from_u16(401)" in vip
     assert rs[("GET", "/key/x")][3] is not None and "404" in rs[("GET", "/key/x")][3][1]
     assert rs[("GET", "/secret/data")][3] is None  # session() in the gate is not translated
+
+
+def test_reaxt_json_body_typed_by_use():
+    from torporea import reaxt_bridge
+    _, lit = reaxt_bridge.collect(os.path.join(EX, "flask"))
+    sc = lit[("POST", "/score")]("Score", "C", "/score")
+    assert "level: Option<i64>" in sc[0][0] and "user: Option<String>" in sc[0][0]
+    assert "Some(3i64)" in sc[2]
+    assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None  # n only echoed: type unknown

@@ -513,3 +513,17 @@
 - Measured (WSL): `/greet?name=admin` gives 403 `{"error":"no entry"}` with `x-app`; Reaxt `GetGreet {"name":"admin"}` gives 403 `{"code":"permission_denied","message":"no entry"}`. The existing samples were rechecked. 156 pytest tests pass.
 - Research (sources): Flask error handling (a Blueprint 404 handler does not apply to the 404 raised before routing picks a Blueprint; `app_errorhandler` applies to every request), plus the errorhandling docs source and the Flask test file (URLs in the Japanese section above).
 - Not adopted / open: handlers for exception classes and functions that use the `e` argument (such as `e.description`) are 501. The app's 404 handler is not yet used for unmatched URLs or the int-converter 404 (those go through the generated server's shared 404).
+
+## 2026-12-11 Flask の 404 ハンドラーを経路なしの URL と int 変換子にも / Flask 404 handler for unmatched URLs and int converters
+
+**日本語**
+- アプリの `@app.errorhandler(404)` を、どの経路にも一致しない URL(RPoem のルーターの `fallback`)と、int 変換子に合わない値(`/items/abc`)にも使うようにした。Flask と同じく、アプリの `before_request` を先に通し、`after_request` のヘッダーを付ける。
+- 実測(WSL): `/nope`→404 `{"error":"no such page"}` + `x-app`、`/items/abc`→同じ、`/status`→200。既存の見本も再確認した。pytest 157件成功。
+- 制約: RPoem のルーターの `fallback` は GET/HEAD だけなので、`POST /nope` はルーターの 404 `{"error":"not found"}` のまま(元の Flask はハンドラーの応答)。405 も同じくルーターのまま。
+- 調査(出典): Flask のエラー処理 https://flask.palletsprojects.com/errorhandling/ (経路の 404 も汎用ハンドラーに入る)。RPoem の `Router::fallback`(`crates/open-runo-router/src/hyper_compat.rs`、GET/HEAD のみ)。`before_request` が経路の 404 の前に動くのは Flask の処理の流れ(preprocess → dispatch で routing_exception を送出)に基づく判断で、公式文書の明記は確認できなかった。
+
+**English**
+- The app's `@app.errorhandler(404)` now also answers URLs that match no route (RPoem's router `fallback`) and values that fail an int converter (`/items/abc`). As in Flask, the app's `before_request` hooks run first and `after_request` headers are added.
+- Measured (WSL): `/nope` -> 404 `{"error":"no such page"}` with `x-app`, `/items/abc` -> the same, `/status` -> 200. The existing samples were rechecked. 157 pytest tests pass.
+- Limit: RPoem's router `fallback` covers GET/HEAD only, so `POST /nope` still gets the router's 404 `{"error":"not found"}` (Flask would use the handler). 405 also stays the router's.
+- Research (sources): Flask error handling (routing 404s also reach generic handlers); RPoem `Router::fallback` (`crates/open-runo-router/src/hyper_compat.rs`, GET/HEAD only). That `before_request` runs before the routing 404 is a judgement based on Flask's flow (preprocess, then dispatch raises routing_exception); the official docs do not state it explicitly.

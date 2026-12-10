@@ -90,6 +90,11 @@ def forbidden(e):
     return {"error": "no entry"}, 403
 
 
+@app.errorhandler(404)
+def not_found(e):
+    return {"error": "no such page"}, 404
+
+
 @app.after_request
 def stamp(resp):
     resp.headers["X-App"] = "flask-sample"

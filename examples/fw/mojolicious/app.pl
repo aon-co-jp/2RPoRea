@@ -20,4 +20,13 @@ post '/form' => sub ($c) {
   $c->render(json => {title => $c->param('title'), kind => 'form'}, status => 201);
 };
 post '/api/echo' => sub ($c) { $c->render(json => {n => $c->req->json->{n}}) };
+group {
+  under '/admin';
+  get '/' => sub ($c) { $c->render(text => 'admin home') };
+  get '/users/:id' => sub ($c) { $c->render(json => {user => $c->param('id')}) };
+};
+group {
+  under '/secret' => sub ($c) { return $c->session('ok') };
+  get '/data' => sub ($c) { $c->render(text => 'secret') };
+};
 app->start;

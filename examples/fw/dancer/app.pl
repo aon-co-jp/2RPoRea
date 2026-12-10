@@ -11,4 +11,11 @@ get '/status' => sub { return { ok => 1, tags => ['a', 'b'], nil => undef } };
 get '/gone' => sub { status 410; return 'Gone' };
 get '/db' => sub { return database->quick_select('t', {}) };
 post '/form' => sub { status 201; return { title => body_parameters->get('title'), kind => 'form' } };
+prefix '/v' => sub {
+  get '/info' => sub { return { scope => 'v' } };
+};
+prefix '/w';
+get '/ping' => sub { 'w-pong' };
+prefix undef;
+get '/after' => sub { 'after' };
 1;

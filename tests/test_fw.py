@@ -108,8 +108,10 @@ def test_reaxt_actions(tmp_path):
     assert "Option<String>" in item[0][1] and "Denied::new(404" in item[2] and "item_id: String" in item[0][0]
     note = lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id")
     assert note[2].startswith("@status ") and "Ok((204," in note[2]
-    # request bodies are not expressible as a typed action
-    assert lit[("POST", "/form")]("Form", "C", "/form") is None
+    # form fields become Option<String> inputs; JSON bodies (any type) stay 501
+    form = lit[("POST", "/form")]("Form", "C", "/form")
+    assert "title: Option<String>" in form[0][0] and "Ok((201," in form[2]
+    assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None
     out = tmp_path / "o"
     assert run(os.path.join(EX, "mojolicious"), str(out), rpoem_path="F:/RPoem") == 0
     main = (out / "reaxt-server" / "src" / "main.rs").read_text(encoding="utf-8")
@@ -129,3 +131,14 @@ def test_bottle_json_500_and_mojo_json_only():
     assert "INTERNAL_SERVER_ERROR" in b
     m = _by(perl.routes(os.path.join(EX, "mojolicious")))[("POST", "/api/echo")][1]
     assert "let jct = " in m and "if jct" in m
+
+
+def test_perl_prefixes():
+    m = _by(perl.routes(os.path.join(EX, "mojolicious")))
+    assert m[("GET", "/admin")] == ("text", [("lit", "admin home")])
+    assert m[("GET", "/admin/users/:id")] is not None
+    assert m[("GET", "/secret/data")] is None  # behind an under callback (gate)
+    d = _by(perl.routes(os.path.join(EX, "dancer")))
+    assert d[("GET", "/v/info")] == ("json", {"scope": "v"})
+    assert d[("GET", "/w/ping")] == ("text", [("lit", "w-pong")])
+    assert d[("GET", "/after")] == ("text", [("lit", "after")])

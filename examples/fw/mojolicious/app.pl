@@ -29,6 +29,7 @@ group {
   under '/secret' => sub ($c) { return $c->session('ok') };
   get '/data' => sub ($c) { $c->render(text => 'secret') };
 };
+post '/hi' => sub ($c) { $c->render(text => 'hi ' . $c->req->json->{who}) };
 group {
   under '/vip' => sub ($c) {
     return 1 if $c->req->headers->header('X-Token') eq 't1';

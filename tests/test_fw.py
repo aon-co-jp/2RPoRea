@@ -190,3 +190,11 @@ def test_reaxt_json_body_typed_by_use():
     assert "level: Option<i64>" in sc[0][0] and "user: Option<String>" in sc[0][0]
     assert "Some(3i64)" in sc[2]
     assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None  # n only echoed: type unknown
+
+
+def test_reaxt_mojo_json_text():
+    from torporea import reaxt_bridge
+    _, lit = reaxt_bridge.collect(os.path.join(EX, "mojolicious"))
+    hi = lit[("POST", "/hi")]("Hi", "C", "/hi")
+    assert "who: Option<String>" in hi[0][0]
+    assert lit[("POST", "/api/echo")]("Echo", "C", "/api/echo") is None  # only echoed

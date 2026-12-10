@@ -85,7 +85,7 @@ class _Gen:
                 out.append("s.push_str(&i.%s);" % self._field(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
-            elif k == "json":
+            elif k in ("json", "jq"):  # Flask/Bottle JSON value, Mojolicious $c->req->json->{k}
                 n, d = v
                 dd = rs(self.none_text if d is None else d)
                 if self.jtype.get(n) == "i64":
@@ -123,6 +123,8 @@ class _Gen:
             return "String", self.string(v[1])
         if k == "int":
             return "i64", self.int_(v[1])
+        if k == "jqopt":
+            raise _No("JSON value of unknown type")  # Perl: only echoed
         if k == "bval" and v[1] == "json":
             e = self.j(v[2])
             return "Option<%s>" % self.jtype[v[2]], "%s.clone()" % e
@@ -207,7 +209,7 @@ def _json_types(node, out):
         if len(node) == 3 and node[0] in ("eq", "ne") and isinstance(node[1], tuple) and node[1][:2] == ("bval", "json"):
             lit = node[2]
             put(node[1][2], "i64" if isinstance(lit, int) and not isinstance(lit, bool) else "String")
-        if len(node) == 2 and node[0] == "json" and isinstance(node[1], tuple) and len(node[1]) == 2 and isinstance(node[1][0], str):
+        if len(node) == 2 and node[0] in ("json", "jq") and isinstance(node[1], tuple) and len(node[1]) == 2 and isinstance(node[1][0], str):
             put(node[1][0], "String")  # a text part ("json", (key, default))
         for x in node:
             _json_types(x, out)

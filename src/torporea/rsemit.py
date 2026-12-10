@@ -29,6 +29,12 @@ class Emitter:
         self.uses_q = False
         self.body = set()  # {"form", "json"}
         self.uses_jct = False
+        self.hdrs = []  # header names read before the body is taken
+
+    def _h(self, n):
+        if n not in self.hdrs:
+            self.hdrs.append(n)
+        return "h_%s.clone()" % n.replace("-", "_")
 
     def _jq(self, n):
         # Mojolicious $c->req->json->{k}: only a JSON body counts (undef otherwise)
@@ -74,6 +80,9 @@ class Emitter:
                 out.append("s.push_str(&%s);" % self.param(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
+            elif k == "hdr":
+                n, d = v
+                out.append("s.push_str(&%s.unwrap_or_else(|| %s.to_string()));" % (self._h(n), rs(self.none_text if d is None else d)))
             elif k == "jq":
                 out.append("s.push_str(&%s.unwrap_or_else(|| %s.to_string()));" % (self._txt(self._jq(v[0])), rs(v[1] or "")))
             elif k in ("form", "json"):
@@ -92,6 +101,8 @@ class Emitter:
             return "serde_json::Value::String(%s)" % self.string(v[1])
         if k == "int":
             return "serde_json::Value::from(%s)" % self.int_(v[1])
+        if k == "hopt":
+            return "%s.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)" % self._h(v[1])
         if k == "jqopt":
             return "%s.unwrap_or(serde_json::Value::Null)" % self._jq(v[1])
         if k == "qopt" and self.src == "input":
@@ -136,6 +147,8 @@ def _cond(e, c):
             return "(%s != 0)" % e.int_(v[1])
         if v[0] == "qopt":
             return "%s.is_some_and(|t| !t.is_empty())" % e._q(v[1])
+        if v[0] == "hopt":
+            return "%s.is_some_and(|t| !t.is_empty())" % e._h(v[1])
         if v[0] == "bval":
             # Python truthiness of a JSON value
             return "%s.is_some_and(|x| match x { serde_json::Value::Null => false, serde_json::Value::Bool(b) => b, serde_json::Value::Number(n) => n.as_f64() != Some(0.0), serde_json::Value::String(t) => !t.is_empty(), serde_json::Value::Array(a) => !a.is_empty(), serde_json::Value::Object(o) => !o.is_empty() })" % e._b(v[1], v[2])
@@ -148,6 +161,8 @@ def _cond(e, c):
         expr = "(%s == %di64)" % (e.int_(v[1]), lit)
     elif v[0] == "qopt":
         expr = "(%s.as_deref() == Some(%s))" % (e._q(v[1]), rs(lit))
+    elif v[0] == "hopt":
+        expr = "(%s.as_deref() == Some(%s))" % (e._h(v[1]), rs(lit))
     elif v[0] == "bval":
         expr = "(%s.as_ref().and_then(|x| x.as_str()) == Some(%s))" % (e._b(v[1], v[2]), rs(lit))
     else:
@@ -204,6 +219,9 @@ def response(kind, v=None, status=200, int_params=(), src="query", none_text="No
             # Bottle: request.json is None for a non-JSON body, so None.get(..) raises -> 500
             pre.append("if !bct.starts_with(\"application/json\") { return hyper_compat::text_response(StatusCode::INTERNAL_SERVER_ERROR, \"text/plain; charset=utf-8\", \"500 Internal Server Error\"); }")
         pre.append("let _ = (&bform, &bjson, &bct);")
+    for n in reversed(e.hdrs):
+        # request headers are read first, before the body takes the request
+        pre.insert(0, "let h_%s: Option<String> = req.headers().get(%s).and_then(|v| v.to_str().ok()).map(|s| s.to_string());" % (n.replace("-", "_"), rs(n)))
     if e.uses_jct:
         # read the content type before read_input() takes the request
         pre.insert(0, "let jct = req.headers().get(\"content-type\").and_then(|v| v.to_str().ok()).unwrap_or(\"\").to_ascii_lowercase().starts_with(\"application/json\"); let input = read_input(req).await;")

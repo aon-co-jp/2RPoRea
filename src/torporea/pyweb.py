@@ -137,6 +137,18 @@ class _Fn:
                 return ("bval", "json", key)
             raise _No("json get default")
         if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
+                and f.value.attr == "headers" and _is_request(f.value.value):
+            # request.headers.get('X-Token'[, 'default']): case-insensitive, as in Werkzeug/Bottle
+            key = self._key(e)
+            if not re.fullmatch(r"[A-Za-z0-9-]+", key) or e.keywords or len(e.args) > 2:
+                raise _No("header key")
+            if len(e.args) == 1:
+                return ("hopt", key.lower())
+            d = e.args[1]
+            if isinstance(d, ast.Constant) and isinstance(d.value, str):
+                return ("str", [("hdr", (key.lower(), d.value))])
+            raise _No("header default")
+        if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
                 and f.value.attr in ("form", "forms") and _is_request(f.value.value):
             key = self._key(e)
             dflt = e.args[1] if len(e.args) > 1 else None
@@ -196,7 +208,7 @@ class _Fn:
 
     @staticmethod
     def is_str(v):
-        return v[0] in ("str", "qopt") or (v[0] == "bval" and v[1] == "form") or (v[0] == "lit" and isinstance(v[1], str))
+        return v[0] in ("str", "qopt", "hopt") or (v[0] == "bval" and v[1] == "form") or (v[0] == "lit" and isinstance(v[1], str))
 
     def parts(self, v):
         k = v[0]
@@ -206,6 +218,8 @@ class _Fn:
             return [("int", v[1])]
         if k == "qopt":
             return [("query", (v[1], None))]
+        if k == "hopt":
+            return [("hdr", (v[1], None))]
         if k == "bval":
             return [(v[1], (v[2], None))]
         if k == "lit":
@@ -222,6 +236,8 @@ class _Fn:
     def block(self, stmts):
         """Returns a response tree: ("if", cond, a, b) or (kind, v, status, headers)."""
         if not stmts:
+            if getattr(self, "allow_next", False):
+                return ("next",)  # a before_request hook that returns None: the view runs
             raise _No("falls through (returns None)")
         s, rest = stmts[0], stmts[1:]
         if isinstance(s, ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], ast.Name):
@@ -264,7 +280,7 @@ class _Fn:
                 raise _No("compare types")
             return ("eq" if isinstance(c.ops[0], ast.Eq) else "ne", v, r.value)
         v = self.val(c)
-        if v[0] in ("str", "qopt", "int", "bval"):
+        if v[0] in ("str", "qopt", "int", "bval", "hopt"):
             return ("truthy", v)
         raise _No("condition")
 
@@ -300,9 +316,9 @@ class _Fn:
             return ("json", self.order(v[1]), status, headers)
         if v[0] in ("dict", "list"):
             return ("json", self.order(v), status, headers)
-        if self.is_str(v) and v[0] not in ("qopt", "bval"):
+        if self.is_str(v) and v[0] not in ("qopt", "bval", "hopt"):
             return ("text", self.parts(v), status, headers)
-        if v[0] in ("qopt", "bval"):
+        if v[0] in ("qopt", "bval", "hopt"):
             raise _No("may return None")
         raise _No("non-str return")  # Flask raises TypeError for int returns
 
@@ -389,13 +405,31 @@ def _join(prefix, rule):
     return prefix.rstrip("/") + "/" + rule.lstrip("/") if rule else prefix
 
 
-def _translate(fn, methods, path, fw, rel, out):
+def _splice(hook, view):
+    """Put the view's tree where the hook falls through (returns None)."""
+    if hook[0] == "if":
+        return ("if", hook[1], _splice(hook[2], view), _splice(hook[3], view))
+    return view if hook == ("next",) else hook
+
+
+def _hook_tree(fn, fw):
+    fx = _Fn([], [], fw)
+    fx.allow_next = True
+    return fx.body(list(fn.body))
+
+
+def _translate(fn, methods, path, fw, rel, out, hooks=()):
     tr, why = None, ""
     try:
         rp, params, ints = _conv_path(path, fw)
         fx = _Fn(params, ints, fw)
         body = list(fn.body)
         node_ = fx.body(body)
+        for h in reversed(hooks):  # app hooks run first, then blueprint hooks, then the view
+            try:
+                node_ = _splice(_hook_tree(h, fw), node_)
+            except _No as e:
+                raise _No("before_request hook %s: %s" % (h.name, e))
         for m in methods:
             TREES[(m, rp, rel)] = (node_, ints)
         if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
@@ -433,19 +467,38 @@ def routes(root: str) -> list:
             except SyntaxError:
                 continue
             files.append((os.path.relpath(p, root).replace("\\", "/"), fw, tree))
-    prefix, views = {}, {}
+    prefix, views, fw_of = {}, {}, {}
     for _, fw, tree in files:  # blueprint prefixes and class views across all files (matched by name)
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)                     and isinstance(node.value, ast.Call) and _fname(node.value) == "Blueprint":
                 prefix.setdefault(node.targets[0].id, _str_kw(node.value, "url_prefix") or "")
             if isinstance(node, ast.ClassDef) and any(_name(b) == "MethodView" for b in node.bases):
                 views[node.name] = node
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                    and isinstance(node.value, ast.Call) and _fname(node.value) in ("Flask", "Blueprint", "Bottle"):
+                fw_of[node.targets[0].id] = fw
+    hooks = {}  # owner name -> [before_request functions]
     for _, fw, tree in files:
         for node in ast.walk(tree):
             if isinstance(node, ast.Call) and _fname(node) == "register_blueprint" and node.args and isinstance(node.args[0], ast.Name):
                 p = _str_kw(node, "url_prefix")
                 if p is not None:
                     prefix[node.args[0].id] = p
+            # Bottle: parent.mount('/p', child) serves child's routes under /p
+            if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) == "mount" and len(node.args) == 2 \
+                    and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) and isinstance(node.args[1], ast.Name):
+                prefix[node.args[1].id] = node.args[0].value.rstrip("/")
+            if fw == "flask" and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    if isinstance(d, ast.Attribute) and d.attr == "before_request" and isinstance(d.value, ast.Name):
+                        hooks.setdefault(d.value.id, []).append(node)
+    blueprints = {n for n in prefix}
+    app_hooks = [h for o, hs in hooks.items() if o not in blueprints for h in hs]
+
+    def hooks_for(owner):
+        if fw_of.get(owner) != "flask":
+            return []
+        return app_hooks + (hooks.get(owner, []) if owner in blueprints else [])
     out = []
     for rel, fw, tree in files:
         for node in ast.walk(tree):
@@ -454,7 +507,7 @@ def routes(root: str) -> list:
                     owner = d.func.value.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
                     fake = type("F", (), {"decorator_list": [d]})
                     for methods, path in _decorated(fake, fw):
-                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out)
+                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner))
             if isinstance(node, ast.Call) and _fname(node) == "add_url_rule" and node.args                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 vf = next((k.value for k in node.keywords if k.arg == "view_func"), None)
                 cls = vf.func.value.id if isinstance(vf, ast.Call) and isinstance(vf.func, ast.Attribute) and vf.func.attr == "as_view" and isinstance(vf.func.value, ast.Name) else None
@@ -463,7 +516,7 @@ def routes(root: str) -> list:
                     path = _join(prefix.get(owner, ""), node.args[0].value)
                     for m in views[cls].body:
                         if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in _METHODS:
-                            _translate(m, [m.name.upper()], path, fw, rel, out)
+                            _translate(m, [m.name.upper()], path, fw, rel, out, hooks_for(owner))
     return out
 
 

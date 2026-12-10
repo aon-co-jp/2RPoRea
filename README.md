@@ -434,3 +434,19 @@ pip install .                      # 開発中 / under development
 - **Form input in Reaxt**: form values in Flask, Bottle and Mojolicious (`request.form.get`, `request.forms.get`, `$c->param`) are received as `Option<String>` fields of the action input. JSON body values have no fixed type, so they stay 501.
 - **Measured (WSL Ubuntu-24.04)**: RPoem: Mojolicious `/admin` -> `admin home`, `/admin/users/7` -> `{"user":"7"}`, `/secret/data` behind the gate -> 501; Dancer `/v/info` -> `{"scope":"v"}`, `/w/ping` -> `w-pong`, `/after` -> `after`. Reaxt `Form`: `{}` -> `untitled` (Flask, Bottle) / `null` (Mojolicious); `{"title":"T1"}` -> `T1`. The existing sample routes were rechecked. 148 pytest tests pass.
 - **Open**: JSON bodies in Reaxt, Bottle `mount`/`merge`, Flask hooks such as `before_request`, translating the body of a Mojolicious `under` gate.
+
+## 2026-12-10 Flask の before_request・Bottle の mount・要求ヘッダー / Flask before_request, Bottle mount, request headers
+
+**日本語**
+- **Flask `before_request`**: アプリの `@app.before_request` は全経路、Blueprint の `@bp.before_request` はその Blueprint の経路の前に、変換した経路の木へつなぐ(アプリ → Blueprint → 経路の順)。フックは `if` と `abort`・`return 応答` で書かれ、何も返さなければ経路へ進む。訳せないフックがあると、それが付く経路は安全のため 501(MIGRATION.md に理由)。
+- **要求ヘッダー**: `request.headers.get('X'[, 既定])` を訳す(名前の大小は区別しない)。Reaxt アクションの入力にはヘッダーが無いため、ヘッダーを読む経路(フック経由を含む)の Reaxt 側は 501。
+- **Bottle `mount`**: `parent.mount('/p', child)` で子アプリの経路を `/p` の下に置く。
+- **実測(WSL Ubuntu-24.04、RPoem 出力)**: `/api/ping` はトークンなしで 401 `{"error":"bad token"}`、`X-Token: t1` で `{"pong":true}`、`/api/whoami` は `{"agent":"bot/1"}`、User-Agent なしで `unknown`、`DELETE /api/notes/5` はトークンなしで 401。Bottle は `/sub/hi`→`sub hi`、`/hi`→404。既存の見本の経路と Reaxt アクションも再確認した。pytest 149件成功。
+- **差・未了**: Flask の `get_json()` の 415 判定は、フックより先に行われる(元はフックが先)。`after_request`・`teardown_request`・Bottle の `hook`・`merge`、Reaxt での JSON 本文は未対応。
+
+**English**
+- **Flask `before_request`**: an app-level `@app.before_request` is spliced in front of every route, and a Blueprint's `@bp.before_request` in front of that Blueprint's routes (app, then Blueprint, then the view). A hook is written with `if` plus `abort` or `return <response>`; when it returns nothing the view runs. If a hook cannot be translated, the routes it guards answer 501 for safety (with the reason in MIGRATION.md).
+- **Request headers**: `request.headers.get('X'[, default])` is translated (names are case-insensitive). A Reaxt action input carries no headers, so routes reading headers (including through hooks) are 501 on the Reaxt side.
+- **Bottle `mount`**: `parent.mount('/p', child)` serves the child app's routes under `/p`.
+- **Measured (WSL Ubuntu-24.04, RPoem output)**: `/api/ping` gives 401 `{"error":"bad token"}` without a token and `{"pong":true}` with `X-Token: t1`; `/api/whoami` gives `{"agent":"bot/1"}`, or `unknown` without a User-Agent; `DELETE /api/notes/5` without a token gives 401. Bottle `/sub/hi` -> `sub hi`, `/hi` -> 404. The existing sample routes and the Reaxt actions were rechecked. 149 pytest tests pass.
+- **Differences / open**: Flask's `get_json()` 415 check runs before the hooks (the original runs hooks first). `after_request`, `teardown_request`, Bottle `hook` and `merge`, and JSON bodies in Reaxt are not handled.

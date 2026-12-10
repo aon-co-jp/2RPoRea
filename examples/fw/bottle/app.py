@@ -65,3 +65,14 @@ def form():
 def echo():
     n = request.json.get("n")
     return {"n": n}
+
+
+sub = Bottle()
+
+
+@sub.get("/hi")
+def sub_hi():
+    return "sub hi"
+
+
+app.mount("/sub", sub)

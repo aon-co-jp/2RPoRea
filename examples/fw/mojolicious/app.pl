@@ -16,4 +16,8 @@ post '/items' => sub ($c) { $c->render(text => 'created', status => 201) };
 get '/status' => sub ($c) { $c->render(json => {ok => 1, tags => ['a', 'b'], nil => undef}) };
 get '/gone' => sub ($c) { $c->render(text => 'Gone', status => 410) };
 get '/db' => sub ($c) { $c->render(json => $c->app->db->rows) };
+post '/form' => sub ($c) {
+  $c->render(json => {title => $c->param('title'), kind => 'form'}, status => 201);
+};
+post '/api/echo' => sub ($c) { $c->render(json => {n => $c->req->json->{n}}) };
 app->start;

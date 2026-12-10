@@ -45,3 +45,28 @@ def gone():
 def db():
     rows = load_rows()
     return jsonify(rows)
+
+
+@app.get("/greet")
+def greet():
+    name = request.args.get("name")
+    if not name:
+        return jsonify(error="name required"), 400
+    if name == "admin":
+        abort(403)
+    return f"Hi {name}"
+
+
+@app.post("/form")
+def form():
+    title = request.form.get("title", "untitled")
+    return {"title": title, "kind": "form"}, 201
+
+
+@app.post("/api/echo")
+def echo():
+    data = request.get_json()
+    n = data.get("n")
+    if n:
+        return jsonify(n=n, msg=data.get("msg"))
+    return jsonify(n=None), 422

@@ -26,6 +26,7 @@ from . import rsemit
 from .php import render_main
 
 _METHODS = ("get", "post", "put", "patch", "delete")
+NOT_FOUND = [None]  # Flask app-level 404 handler as a response tree (None: none / not translatable)
 TREES = {}  # (METHOD, path, file) -> (response tree, int params), filled by routes() for reaxt_bridge
 
 
@@ -455,6 +456,10 @@ def _with_headers(node, hs):
     return (kind, v, status, keep + list(hs))
 
 
+def _hook_tree_strict(fn, fw):
+    return _Fn([], [], fw).body(list(fn.body))
+
+
 def _hook_tree(fn, fw):
     fx = _Fn([], [], fw)
     fx.allow_next = True
@@ -510,7 +515,7 @@ def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
         if node_[0] == "json" and rsemit.is_const(node_[1]) and node_[2] == 200 and not node_[3] and not ints:
             tr = ("json", rsemit.const(node_[1]))
         else:
-            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False, err_headers=fx_err)
+            tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False, err_headers=fx_err, not_found=NOT_FOUND[0] if fw == "flask" else None)
     except (_No, ValueError) as e:
         rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
         params = re.findall(r":(\w+)", rp)
@@ -611,6 +616,20 @@ def routes(root: str) -> list:
             owner = merged[owner]
         # Bottle: the decorated app's hooks; module-level @hook(...) belongs to the default app (owner None)
         return hooks.get(owner, []) + ([] if owner in fw_of else hooks.get(None, []))
+    NOT_FOUND[0] = None
+    if 404 in errs.get(None, {}):
+        # Flask runs before_request hooks, then raises the routing 404, which the app's handler answers;
+        # after_request hooks still add their headers
+        try:
+            nf = _hook_tree_strict(errs[None][404], "flask")
+            for kind, h in reversed([x for x in app_hooks if x[0] == "before"]):
+                nf = _splice(_hook_tree(h, "flask"), nf)
+            hs = []
+            for kind, h in reversed([x for x in app_hooks if x[0] == "after"]):
+                hs += _after_headers(h, "flask")
+            NOT_FOUND[0] = _with_headers(nf, hs) if hs else nf
+        except _No:
+            NOT_FOUND[0] = None
     out = []
     for rel, fw, tree in files:
         for node in ast.walk(tree):
@@ -640,7 +659,18 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     rts = routes(root)
     rp = os.path.abspath(rpoem_path).replace("\\", "/")
     os.makedirs(os.path.join(out, "src"), exist_ok=True)
-    main = render_main([r[:5] for r in rts], laravel=False)
+    nf = NOT_FOUND[0]
+    nf_tr = rsemit.response("tree", nf, 200, (), "query", "None", (), json_strict=False) if nf is not None else None
+    extra_rt = [("GET", "/__rporea_not_found__", [], nf_tr, "")] if nf_tr is not None else []
+    main = render_main([r[:5] for r in rts] + extra_rt, laravel=False)
+    if extra_rt:
+        # serve the app's 404 handler as the router fallback (GET/HEAD; other methods keep the router's 404/405)
+        m = re.search(r'\s*\.at\("/__rporea_not_found__", get\((h\d+)\(\)\)\)', main)
+        main = main.replace(m.group(0), "", 1)
+        main = main.replace("/// GET /__rporea_not_found__ <-", "/// Flask @app.errorhandler(404): router fallback <-", 1)
+        old = "Server::new(TcpListener::bind(([127, 0, 0, 1], port))).run(app).await"
+        assert old in main
+        main = main.replace(old, "open_runo_poem_compat::hyper_compat::serve(app.build().fallback(%s()), std::net::SocketAddr::from(([127, 0, 0, 1], port))).await" % m.group(1), 1)
     main = main.replace("PHP(Laravel)", "Python(Flask/Bottle)").replace("(Laravel)", "(Flask/Bottle)").replace("unwrap_or(3002)", "unwrap_or(3004)")
     # Bottle serialises with json.dumps (source key order); Flask sorts keys, which is serde_json's default
     sj = '{ version = "1", features = ["preserve_order"] }' if any(r[5] == "bottle" for r in rts) else '"1"'

@@ -209,3 +209,10 @@ def test_flask_errorhandler():
     rs = _by(pyweb.routes(os.path.join(EX, "flask")))
     g = rs[("GET", "/greet")][1]
     assert "no entry" in g and "from_u16(403)" in g
+
+
+def test_flask_404_handler_as_fallback(tmp_path):
+    from torporea import pyweb as pw
+    pw.write(os.path.join(EX, "flask"), str(tmp_path), rpoem_path="F:/RPoem")
+    main = (tmp_path / "src" / "main.rs").read_text(encoding="utf-8")
+    assert ".fallback(h" in main and "no such page" in main and "__rporea_not_found__" not in main

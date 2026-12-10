@@ -216,7 +216,7 @@ _BODY = ("let (bform, bjson, bct): (std::collections::HashMap<String, serde_json
          "(f, j, ct) };")
 
 
-def response(kind, v=None, status=200, int_params=(), src="query", none_text="None", headers=(), json_strict=False, err_headers=()):
+def response(kind, v=None, status=200, int_params=(), src="query", none_text="None", headers=(), json_strict=False, err_headers=(), not_found=None):
     """Rust body for one handler. Either a leaf (kind: "text" | "json" | "abort") or kind == "tree" with v a
     tree of ("if", cond, a, b) / (kind, v, status, headers). Returns ("raw", code, uses_input).
     json_strict: reading JSON body values from a non-JSON request answers 415 (Flask request.get_json())."""
@@ -225,7 +225,8 @@ def response(kind, v=None, status=200, int_params=(), src="query", none_text="No
     pre = []
     for n in int_params:
         # Flask/Bottle int converter: ASCII digits only, otherwise 404
-        nf = _err(404, "404 Not Found", err_headers)
+        # Flask: a failed int converter is a routing 404, answered by @app.errorhandler(404) when there is one
+        nf = ("{ return %s; }" % _tree(e, not_found)) if not_found is not None else _err(404, "404 Not Found", err_headers)
         pre.append("let p_%s: i64 = { let t = %s; if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) { %s } match t.parse() { Ok(x) => x, Err(_) => %s } };" % (n, e.param(n), nf, nf))
     if e.uses_q and src == "query":
         pre.append("let q: std::collections::HashMap<String, String> = hyper_compat::query_params(&req).into_iter().collect();")

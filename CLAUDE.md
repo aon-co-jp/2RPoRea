@@ -509,3 +509,17 @@
 - Measured (WSL): RPoem `POST /hi` gives `hi Al` for JSON `{"who":"Al"}` and `hi ` for a form body. Reaxt `Hi` gives `"hi Al"` for `{"who":"Al"}`, `"hi "` for `{}`, and 400 for `{"who":5}`. The existing samples were rechecked. 154 pytest tests pass.
 - Research (sources): Mojolicious `req->json` returns undef when the body is not valid JSON. Sources disagree on whether it checks the Content-Type (the URLs listed in the Japanese section above).
 - Not adopted: we read the value only when the Content-Type is JSON. If the original ignores the Content-Type, a JSON body sent with another Content-Type behaves differently. Fixing that means reworking the order in which the body is read, so the difference is recorded only. A Perl number (JSON 5) does not fit the string field in Reaxt and gives 400 (the original prints "5"). No sources were found on Dancer2 `body_parameters`.
+
+## 2026-12-10 Bottle の merge / Bottle merge
+
+**日本語**
+- `parent.merge(child)` に対応した。子の経路は前置きなしでそのまま親に入る。要求を受けるのは親なので、`before_request`・`after_request` のフックは親のものを使う(`mount` の子は自分のフックだけ、とは逆)。
+- 実測(WSL): Bottle の `/extra` は `extra` と `x-app: bottle-sample`(親の after_request)、`mount` の子 `/sub/hi?k=1` には付かない。既存の見本も再確認した。pytest 155件成功。
+- 調査(出典): Bottle API の `merge` は「経路は持ち主を保つ(Route.app は変えない)」https://bottlepy.org/docs/dev/api.html 、`mount` では親のプラグインは子の経路に掛からない https://bottle.readthedocs.io/en/latest/api.html 、変更履歴 https://github.com/bottlepy/bottle/blob/master/docs/changelog.rst 。
+- 取り入れた点: merge は前置きなし。採否の注意: merge した経路のフックが親になるのは、要求を処理する親のアプリがフックを呼ぶという Bottle のコードの流れに基づく判断で、公式文書には明記が無かった(未確認として記録)。プラグインは変換の対象外。
+
+**English**
+- `parent.merge(child)` is supported. The child's routes join the parent with no prefix. The parent handles the request, so the parent's `before_request` and `after_request` hooks apply (the opposite of a `mount`ed child, which keeps only its own hooks).
+- Measured (WSL): Bottle `/extra` returns `extra` with `x-app: bottle-sample` (the parent's after_request); the mounted child `/sub/hi?k=1` does not get it. The existing samples were rechecked. 155 pytest tests pass.
+- Research (sources): the Bottle API says `merge` keeps each route's owner (Route.app is unchanged), and that a parent's plugins do not apply to a mounted child's routes; see also the changelog (URLs in the Japanese section above).
+- Adopted: merge adds no prefix. Caveat: that merged routes run the parent's hooks is a judgement based on Bottle's code flow (the app handling the request calls the hooks); the official docs do not state it, so it is recorded as unconfirmed. Plugins are out of scope for the conversion.

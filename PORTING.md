@@ -1229,3 +1229,17 @@
 - A Connect input is always JSON, so the 415/500 checks never fire on the Reaxt side.
 - Measured (WSL): RPoem `POST /score` gives `max for Al` for `{"level":3}` and for `3.0`, and `level for Al` for `"3"` and when absent. Reaxt `Score` gives `"max for Al"` for `{"level":3,"user":"Al"}`, `"level for Al"` for `{"level":1}`, `"level for None"` for `{}`, and 400 invalid_argument for `{"level":"3"}`. The existing samples were rechecked. 153 pytest tests pass.
 - Difference: in Reaxt a value of the wrong type (such as a string where an int is expected) gives 400; in Flask the comparison is simply false.
+
+## 2026-12-10 Mojolicious の JSON 本文を Reaxt でも / Mojolicious JSON bodies in Reaxt too
+
+**日本語**
+- Mojolicious の `$c->req->json->{k}` を文字列に埋め込む経路は、Reaxt でも `Option<String>` の入力として受ける(Flask・Bottle と同じ「使い方で型を決める」方法)。返すだけの値は型が決まらないので 501 のまま。
+- 実測(WSL): RPoem の `POST /hi` は JSON `{"who":"Al"}`→`hi Al`、form 本文→`hi `。Reaxt の `Hi` は `{"who":"Al"}`→`"hi Al"`、`{}`→`"hi "`、`{"who":5}`→400。既存の見本も再確認した。pytest 154件成功。
+- 調査(出典): Mojolicious の `req->json` は本文が正しい JSON でないとき undef を返す。Content-Type を見るかは資料によって書き方が違う(https://mojoauth.com/dev-guides/parse-and-generate-json-with-mojolicious 、https://groups.google.com/g/mojolicious/c/_r-tzqKKtGI 、https://metacpan.org/release/SRI/Mojolicious-9.31/view/lib/Mojo/Message/Request.pm)。
+- 取り入れなかった点: こちらは Content-Type が JSON のときだけ値を読む。元が Content-Type を見ないなら、JSON 以外の Content-Type で送られた JSON 本文で違いが出る。本文を読む順の作り直しが要るので、この差は記録だけにした。Perl の数値(JSON の 5)は Reaxt では文字列の欄に入らず 400 になる(元は "5" と表示)。Dancer2 の `body_parameters` については資料が見つからなかった。
+
+**English**
+- Routes that put Mojolicious `$c->req->json->{k}` into text now receive it in Reaxt too, as an `Option<String>` input (the same typed-by-use approach as Flask and Bottle). Values that are only echoed have no fixed type and stay 501.
+- Measured (WSL): RPoem `POST /hi` gives `hi Al` for JSON `{"who":"Al"}` and `hi ` for a form body. Reaxt `Hi` gives `"hi Al"` for `{"who":"Al"}`, `"hi "` for `{}`, and 400 for `{"who":5}`. The existing samples were rechecked. 154 pytest tests pass.
+- Research (sources): Mojolicious `req->json` returns undef when the body is not valid JSON. Sources disagree on whether it checks the Content-Type (the URLs listed in the Japanese section above).
+- Not adopted: we read the value only when the Content-Type is JSON. If the original ignores the Content-Type, a JSON body sent with another Content-Type behaves differently. Fixing that means reworking the order in which the body is read, so the difference is recorded only. A Perl number (JSON 5) does not fit the string field in Reaxt and gives 400 (the original prints "5"). No sources were found on Dancer2 `body_parameters`.

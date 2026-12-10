@@ -106,8 +106,8 @@ def test_reaxt_actions(tmp_path):
     assert greet[1] == ("GetGreetIn", "String") and "Denied::new(400, \"name required\")" in greet[2] and "Denied::new(403" in greet[2]
     item = lit[("GET", "/items/:item_id")]("GetItem", "C", "/items/:item_id")
     assert "Option<String>" in item[0][1] and "Denied::new(404" in item[2] and "item_id: String" in item[0][0]
-    note = lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id")
-    assert note[2].startswith("@status ") and "Ok((204," in note[2]
+    # the blueprint's before_request reads a header, which a Connect input does not carry -> 501
+    assert lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id") is None
     # form fields become Option<String> inputs; JSON bodies (any type) stay 501
     form = lit[("POST", "/form")]("Form", "C", "/form")
     assert "title: Option<String>" in form[0][0] and "Ok((201," in form[2]
@@ -121,7 +121,8 @@ def test_reaxt_actions(tmp_path):
 
 def test_blueprint_and_methodview():
     rs = _by(pyweb.routes(os.path.join(EX, "flask")))
-    assert rs[("GET", "/api/ping")] == ("json", {"pong": True})
+    ping = rs[("GET", "/api/ping")][1]
+    assert ping.index("let h_x_token") < ping.index('"pong"') and "from_u16(401)" in ping
     assert "from_u16(204)" in rs[("DELETE", "/api/notes/:note_id")][1]
     assert ("GET", "/old/ping") not in rs  # register_blueprint(url_prefix=) wins
 
@@ -142,3 +143,14 @@ def test_perl_prefixes():
     assert d[("GET", "/v/info")] == ("json", {"scope": "v"})
     assert d[("GET", "/w/ping")] == ("text", [("lit", "w-pong")])
     assert d[("GET", "/after")] == ("text", [("lit", "after")])
+
+
+def test_bottle_mount_and_app_hook(tmp_path):
+    assert ("GET", "/sub/hi") in _by(pyweb.routes(os.path.join(EX, "bottle")))
+    (tmp_path / "a.py").write_text(
+        "from flask import Flask, abort, request\napp = Flask(__name__)\n"
+        "@app.before_request\ndef gate():\n    if not request.headers.get('X-Key'):\n        abort(401)\n"
+        "@app.get('/x')\ndef x():\n    return 'x'\n"
+        "@app.before_request\ndef bad():\n    log(request)\n", encoding="utf-8")
+    rs = pyweb.routes(str(tmp_path))
+    assert rs[0][3] is None and "before_request hook" in rs[0][6]

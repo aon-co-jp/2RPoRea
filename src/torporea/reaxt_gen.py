@@ -153,7 +153,9 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
         tin, tout = "()", "String"
         msg = f"TODO: port {m} {path} from {f} ({fw})".replace('"', "'")
         em = None
-        if fw in ("express", "nest", "flask", "bottle", "perl") and (m, path) in literal:
+        if fw in ("flask", "bottle", "perl") and callable(literal.get((m, path))):
+            em = literal[(m, path)](mn, c, path)  # reaxt_bridge.Emit: typed action from the Flask/Bottle/Perl tree
+        elif fw in ("express", "nest") and (m, path) in literal:
             from .express_gen import emit
             em = emit(mn, c, path, literal[(m, path)])
         if em:
@@ -166,7 +168,7 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
             elif closure.startswith("@status "):
                 act, closure = "action_status", closure[len("@status "):]
             regs.append(f'                .{act}(&{c}, {closure})  // ported: literal response of {m} {path}' + (f" ({note})" if note else ""))
-        elif fw in ("express", "flask", "bottle", "perl") and (m, path) in literal and literal[(m, path)].status < 400 and not literal[(m, path)].headers and not literal[(m, path)].redirect and not literal[(m, path)].redirect_parts and not literal[(m, path)].content_type and "@@" not in json.dumps(literal[(m, path)].value):
+        elif fw == "express" and (m, path) in literal and literal[(m, path)].status < 400 and not literal[(m, path)].headers and not literal[(m, path)].redirect and not literal[(m, path)].redirect_parts and not literal[(m, path)].content_type and "@@" not in json.dumps(literal[(m, path)].value):
             h = literal[(m, path)]
             lit = h.value if h.is_send else json.dumps(h.value, ensure_ascii=False, separators=(",", ":"))
             regs.append(f'                .action(&{c}, |_, _: ()| Ok({json.dumps(lit, ensure_ascii=False)}.to_string()))  // ported: literal response (untyped JSON string) of {m} {path}')

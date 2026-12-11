@@ -440,17 +440,68 @@ def _qr_route(t, start, rel, ser, out):
     rx = m.group(2)
     if not (rx.startswith("^/") and rx.endswith("$")):
         return False  # unanchored patterns match substrings; not reproducible with fixed paths
-    segs, caps, kinds = [], [], []
-    for sg in rx[2:-1].replace("\\/", "/").split("/"):
+    items, caps, kinds, mixed = [], [], [], set()
+    sl = rx[2:-1].replace("\\/", "/").split("/")
+    for idx, sg in enumerate(sl):
         if sg in _QR_SEG:
             caps.append("_s%d" % (len(caps) + 1))
             kinds.append(_QR_SEG[sg])
-            segs.append(":" + caps[-1])
+            items.append(("cap", caps[-1]))
+        elif sg == "(.+)" and idx == len(sl) - 1:
+            # (.+) at the end may span several segments: the router's catch-all `*name`
+            caps.append("_s%d" % (len(caps) + 1))
+            kinds.append("rest")
+            items.append(("rest", caps[-1]))
         elif re.fullmatch(r"(?:[A-Za-z0-9_-]|\\\.)+", sg):
-            segs.append(sg.replace("\\.", "."))
+            items.append(("lit", sg.replace("\\.", ".")))
         else:
-            return False
-    path = "/" + "/".join(segs)
+            # several captures in one segment, e.g. (\d+)-(\d+): parsed in the handler
+            toks = []
+            for tm in re.finditer(r"\((\\d\+|\\w\+|\[\^/\]\+)\)|(\\\.|[A-Za-z0-9_-])", sg):
+                if tm.group(1):
+                    toks.append(["cap", _QR_SEG["(" + tm.group(1) + ")"]])
+                else:
+                    ch = tm.group(2).replace("\\.", ".")
+                    if toks and toks[-1][0] == "lit":
+                        toks[-1][1] += ch
+                    else:
+                        toks.append(["lit", ch])
+            if "".join(x.group(0) for x in re.finditer(r"\((\\d\+|\\w\+|\[\^/\]\+)\)|(\\\.|[A-Za-z0-9_-])", sg)) != sg:
+                return False
+            if not any(x[0] == "cap" for x in toks):
+                return False
+            for i, x in enumerate(toks):
+                if x[0] != "cap":
+                    continue
+                if i + 1 < len(toks) and toks[i + 1][0] == "cap":
+                    return False  # two captures in a row: ambiguous split
+                if x[1] == "any" and i != len(toks) - 1:
+                    return False  # [^/]+ only as the last piece (greedy)
+                if i + 1 < len(toks):
+                    c0 = toks[i + 1][1][0]
+                    if (x[1] == "digits" and c0.isdigit()) or (x[1] == "word" and (c0.isalnum() or c0 == "_")):
+                        return False  # the literal after a capture must end it
+            for x in toks:
+                if x[0] == "cap":
+                    caps.append("_s%d" % (len(caps) + 1))
+                    kinds.append(x[1])
+                    mixed.add(caps[-1])
+                    x.append(caps[-1])
+            items.append(("mixed", "_g%d" % (idx + 1), toks))
+
+    def _path(ren):
+        out = []
+        for it in items:
+            if it[0] == "lit":
+                out.append(it[1])
+            elif it[0] == "cap":
+                out.append(":" + ren.get(it[1], it[1]))
+            elif it[0] == "rest":
+                out.append("*" + ren.get(it[1], it[1]))
+            else:
+                out.append(":" + it[1])
+        return "/" + "/".join(out)
+    path = _path({})
     e = _balanced(t, m.end() - 1)
     if not e:
         return False
@@ -470,7 +521,13 @@ def _qr_route(t, start, rel, ser, out):
             if v not in ren.values() and v not in caps and re.fullmatch(r"[a-z]\w*", v):
                 ren[caps[i]] = v
         caps = [ren.get(c, c) for c in caps]
-        path = "/" + "/".join(":" + ren.get(x[1:], x[1:]) if x.startswith(":") else x for x in path[1:].split("/"))
+        mixed = {ren.get(c, c) for c in mixed}
+        for it in items:
+            if it[0] == "mixed":
+                for x in it[2]:
+                    if x[0] == "cap":
+                        x[2] = ren.get(x[2], x[2])
+        path = _path(ren)
         for nm, cp in zip(names, caps):
             body = re.sub(re.escape(nm) + r"\b(?!\s*=)", "route_parameters->get('%s')" % cp, body)
     meth = {"del": "DELETE", "delete": "DELETE", "any": "ANY"}.get(m.group(1), m.group(1).upper())
@@ -479,7 +536,25 @@ def _qr_route(t, start, rel, ser, out):
     node = _LAST[0] if tr is not None else None
     checks = " ".join("if !{ let v = params.get(%s).unwrap_or(\"\"); !v.is_empty() && v.bytes().all(|b| %s) } "
                       "{ return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\"); }"
-                      % ('"%s"' % c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k != "any")
+                      % ('"%s"' % c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k not in ("any", "rest") and c not in mixed)
+    nf = "return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\");"
+    split = []
+    for it in items:
+        if it[0] != "mixed":
+            continue
+        code = ["let seg = params.get(\"%s\").unwrap_or(\"\").to_string(); let mut rest = seg.as_str();" % it[1]]
+        for x in it[2]:
+            if x[0] == "lit":
+                code.append("if !rest.starts_with(%s) { %s } rest = &rest[%d..];" % (rsemit.rs(x[1]), nf, len(x[1])))
+            elif x[1] == "any":
+                code.append("if rest.is_empty() { %s } params.0.insert(\"%s\".to_string(), rest.to_string()); rest = \"\";" % (nf, x[2]))
+            else:
+                code.append("let n = rest.bytes().take_while(|&b| %s).count(); if n == 0 { %s } params.0.insert(\"%s\".to_string(), rest[..n].to_string()); rest = &rest[n..];"
+                            % (_QR_CHECK[x[1]], nf, x[2]))
+        code.append("if !rest.is_empty() { %s }" % nf)
+        split.append("{ " + " ".join(code) + " }")
+    if split:
+        checks = "let mut params = params; " + " ".join(split) + " " + checks
     for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
         n, t2 = node, tr
         if n is not None and ser and mm in ("POST", "PUT", "PATCH", "DELETE"):
@@ -487,9 +562,9 @@ def _qr_route(t, start, rel, ser, out):
             t2 = rsemit.response("tree", n, 200, (), "input", "")
         if t2 is not None and checks:
             t2 = ("raw", checks + " " + t2[1], t2[2])
-        if n is not None:
+        if n is not None and not mixed:  # Reaxt: one input per capture; a split segment has no input field
             NODES[(mm, path, rel)] = n
-            CHECKS[(mm, path, rel)] = [(c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k != "any"]
+            CHECKS[(mm, path, rel)] = [(c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k not in ("any", "rest")]
         out.append((mm, path, caps, t2, rel))
     return True
 

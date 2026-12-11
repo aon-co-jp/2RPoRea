@@ -190,3 +190,9 @@ def directory():
 @app.route("/users/page/<int:page>")
 def users(page):
     return {"page": page, "next": page + 1}
+
+
+@app.route("/lang/", defaults={"code": "ja jp"})
+@app.route("/lang/<code>")
+def lang(code):
+    return "lang " + code

@@ -92,6 +92,9 @@ class _Gen:
                 out.append("s.push_str(&i.%s);" % self._field(v))
             elif k == "int":
                 out.append("s.push_str(&%s.to_string());" % self.int_(v))
+            elif k == "hdr":  # request header, read from the Connect call's own headers (Ctx::header)
+                n, d = v
+                out.append("s.push_str(c.header(%s).unwrap_or(%s));" % (rs(n), rs(self.none_text if d is None else d)))
             elif k in ("json", "jq"):  # Flask/Bottle JSON value, Mojolicious $c->req->json->{k}
                 n, d = v
                 dd = rs(self.none_text if d is None else d)
@@ -193,6 +196,8 @@ class _Gen:
             if v[0] != "int":
                 raise _No("int compare")
             e = "(%s == %di64)" % (self.int_(v[1]), lit)
+        elif v[0] == "hopt":  # Perl gate on a request header (undef eq "")
+            e = "(c.header(%s).unwrap_or(\"\") == %s)" % (rs(v[1]), rs(lit))
         elif v[0] == "qopt" and len(c) > 3 and c[3] == "perl":
             e = "(%s.as_deref().unwrap_or(\"\") == %s)" % (self.q(v[1]), rs(lit))  # Perl: undef eq ""
         elif v[0] == "qopt":
@@ -270,7 +275,7 @@ def _err_msg(leaf):
 
 def emit_tree(mn, path, node, ints, none_text, checks=()):
     """(defs, (tin, tout), closure, notes) or None."""
-    params = re.findall(r":(\w+)", path)
+    params = re.findall(r"[:*](\w+)", path)
     g = _Gen(mn, params, ints, none_text)
     try:
         for p in params:
@@ -343,7 +348,7 @@ def emit_tree(mn, path, node, ints, none_text, checks=()):
     else:
         tin, arg = "()", "_"
     prefix = "@reply " if reply else ("@status " if status_mode else "")
-    closure = "%s|_, %s: %s| { %s%s }" % (prefix, arg, tin, pre, body)
+    closure = "%s|c, %s: %s| { let _ = &c; %s%s }" % (prefix, arg, tin, pre, body)
     return defs, (tin, tout), closure, []
 
 

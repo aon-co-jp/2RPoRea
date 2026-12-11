@@ -113,8 +113,9 @@ def test_reaxt_actions(tmp_path):
     assert greet[1] == ("GetGreetIn", "String") and "Denied::new(400, \"name required\")" in greet[2] and "Denied::new(403" in greet[2]
     item = lit[("GET", "/items/:item_id")]("GetItem", "C", "/items/:item_id")
     assert "Option<String>" in item[0][1] and "Denied::new(404" in item[2] and "item_id: String" in item[0][0]
-    # the blueprint's before_request reads a header, which a Connect input does not carry -> 501
-    assert lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id") is None
+    # the blueprint's before_request reads a header: read from the Connect call's headers (Ctx::header)
+    dl = lit[("DELETE", "/api/notes/:note_id")]("Del", "C", "/api/notes/:note_id")
+    assert dl is not None and 'c.header("x-token")' in dl[2]
     # form fields become Option<String> inputs; JSON bodies (any type) stay 501
     form = lit[("POST", "/form")]("Form", "C", "/form")
     assert "title: Option<String>" in form[0][0] and "ActionReply::status(201," in form[2] and ".header(\"X-App\"" in form[2]
@@ -355,3 +356,17 @@ def test_flask_defaults_redirect_and_dancer_regex_reaxt():
     _, lit = reaxt_bridge.collect(os.path.join(EX, "dancer"))
     e = lit[("GET", "/re/:n")]
     assert e.checks and e.checks[0][0] == "n"
+
+
+def test_dancer_regex_rest_and_split_segment():
+    r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
+    assert ("GET", "/files/*p") in r and r[("GET", "/files/*p")][3] is not None
+    sp = r[("GET", "/span/:_g2")][3][1]
+    assert 'params.0.insert("a"' in sp and 'starts_with("-")' in sp and 'starts_with(".txt")' in sp
+    assert ("GET", "/span/:_g2", "app.pl") not in perl.NODES  # no Reaxt input for a split segment
+    assert ("GET", "/files/*p", "app.pl") in perl.NODES
+
+
+def test_flask_string_defaults_decoded():
+    r = {(x[0], x[1]): x for x in pyweb.routes(os.path.join(EX, "flask"))}
+    assert 'form_decode' in r[("GET", "/lang/:code")][3][1] and 'Some("ja jp")' in r[("GET", "/lang/:code")][3][1]

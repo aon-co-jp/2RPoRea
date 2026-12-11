@@ -251,3 +251,30 @@ def test_flask_errorhandler_uses_e(tmp_path):
     r = _by(pyweb.routes(str(app)))
     assert 'no a' in r[("GET", "/a")][1] and '404 Not Found: no a' in r[("GET", "/a")][1]
     assert r[("GET", "/b")] is None  # Werkzeug's default description is not copied: 501
+
+
+def test_bottle_plugin_apply_and_skip():
+    from torporea import pyweb
+    r = {x[1]: x for x in pyweb.routes(os.path.join(EX, "bottle"))}
+    g = str(r["/guarded"][3])
+    assert "401" in g and "x-plugin" in g and g.index("x-plugin") > g.index("401")  # not on the abort
+    assert "x-plugin" not in str(r["/skipped"][3])
+
+
+def test_bottle_unknown_plugin_is_501(tmp_path):
+    from torporea import pyweb
+    (tmp_path / "app.py").write_text("from bottle import Bottle\nfrom bottle_sqlite import SQLitePlugin\napp = Bottle()\n"
+                                     "app.install(SQLitePlugin(dbfile='x'))\n@app.get('/a')\ndef a():\n    return 'a'\n"
+                                     "@app.get('/b', skip=True)\ndef b():\n    return 'b'\n")
+    r = {x[1]: x for x in pyweb.routes(str(tmp_path))}
+    assert r["/a"][3] is None and "plugin" in r["/a"][6]
+    assert r["/b"][3] is not None
+
+
+def test_mojo_two_gates_and_dancer_any_get():
+    from torporea import perl
+    r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "mojolicious"))}
+    t = str(r[("GET", "/two/in/z")][3])
+    assert "outer" in t and "two gates" in t
+    d = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
+    assert "is_err()" not in str(d[("GET", "/anyd")][3]) and "is_err()" in str(d[("POST", "/anyd")][3])

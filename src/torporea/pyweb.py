@@ -473,6 +473,17 @@ def _with_headers(node, hs):
     return (kind, v, status, keep + list(hs))
 
 
+def _ok_headers(node, hs):
+    """Headers on the leaves a returning callback produces (not on abort leaves)."""
+    if node[0] == "if":
+        return ("if", node[1], _ok_headers(node[2], hs), _ok_headers(node[3], hs))
+    if node[0] == "jguard":
+        return ("jguard", node[1], _ok_headers(node[2], hs)) + tuple(node[3:])
+    if node[0] in ("abort", "raise"):
+        return node
+    return _with_headers(node, hs)
+
+
 def _hook_tree_strict(fn, fw):
     return _Fn([], [], fw).body(list(fn.body))
 
@@ -557,6 +568,9 @@ def _handle_errors(node, handlers, fw):
 def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
     tr, why = None, ""
     try:
+        for kind, h in hooks:
+            if kind == "bad":  # a Bottle plugin that cannot be translated wraps this route
+                raise _No("plugin %s not ported" % h)
         rp, params, ints = _conv_path(path, fw)
         fx = _Fn(params, ints, fw)
         body = list(fn.body)
@@ -571,6 +585,16 @@ def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
                 node_ = _splice(_hook_tree(h, fw), node_)
             except _No as e:
                 raise _No("before_request hook %s: %s" % (h.name, e))
+        # a plugin's code after `callback(...)` runs only when the callback returned (an abort skips it);
+        # inner plugins finish first, so the outermost's header value wins
+        padd = []
+        for kind, h in reversed([x for x in hooks if x[0] == "pafter"]):
+            try:
+                padd += _after_headers(h, fw)
+            except _No as e:
+                raise _No("plugin %s: %s" % (h.name, e))
+        if padd:
+            node_ = _ok_headers(node_, padd)
         node_ = _handle_errors(node_, errors or {}, fw)
         added = []
         for kind, h in reversed([x for x in hooks if x[0] == "after"]):  # Flask runs after_request in reverse order
@@ -659,6 +683,43 @@ def routes(root: str) -> list:
                             and isinstance(d.args[0], ast.Constant) and d.args[0].value in ("before_request", "after_request"):
                         owner = d.func.value.id if isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
                         hooks.setdefault(owner, []).append((d.args[0].value.split("_")[0], node))
+    plugins, installed = {}, {}
+    for _, fw, tree in files:
+        if fw != "bottle":
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                plugins[node.name] = _plugin(node)
+        for node in ast.walk(tree):
+            # Bottle: app.install(plugin) / module install(plugin) (the default app)
+            if isinstance(node, ast.Call) and _fname(node) == "install" and len(node.args) == 1:
+                o = node.func.value.id if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else None
+                a = node.args[0]
+                installed.setdefault(o, []).append(a.id if isinstance(a, ast.Name) else ast.unparse(a))
+
+    def plugin_hooks(owner, d):
+        """Bottle wraps a callback with the app's installed plugins, then the route's apply= list; the first
+        installed is the outermost, so its code runs first and its after-part last."""
+        kw = {k.arg: k.value for k in getattr(d, "keywords", [])}
+        names = list(installed.get(owner, []))
+        ap = kw.get("apply")
+        if ap is not None:
+            items = ap.elts if isinstance(ap, (ast.List, ast.Tuple)) else [ap]
+            names += [x.id if isinstance(x, ast.Name) else ast.unparse(x) for x in items]
+        sk = kw.get("skip")  # skips installed and applied plugins alike
+        if isinstance(sk, ast.Constant) and sk.value is True:
+            names = []
+        elif sk is not None:
+            items = sk.elts if isinstance(sk, (ast.List, ast.Tuple)) else [sk]
+            drop = {x.id if isinstance(x, ast.Name) else ast.unparse(x) for x in items}
+            names = [n for n in names if n not in drop]
+        out = []
+        for n in names:
+            pl = plugins.get(n)
+            if pl is None:
+                return [("bad", n)]
+            out += pl
+        return out
     app_hooks = [h for o, hs in hooks.items() if o not in bp_names and fw_of.get(o) == "flask" for h in hs]
 
     NOT_PORTED.clear()
@@ -732,7 +793,8 @@ def routes(root: str) -> list:
                     owner = d.func.value.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
                     fake = type("F", (), {"decorator_list": [d]})
                     for methods, path in _decorated(fake, fw):
-                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner), errors_for(owner))
+                        extra = plugin_hooks(owner, d) if fw == "bottle" else []
+                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner) + extra, errors_for(owner))
             if isinstance(node, ast.Call) and _fname(node) == "add_url_rule" and node.args                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 vf = next((k.value for k in node.keywords if k.arg == "view_func"), None)
                 cls = vf.func.value.id if isinstance(vf, ast.Call) and isinstance(vf.func, ast.Attribute) and vf.func.attr == "as_view" and isinstance(vf.func.value, ast.Name) else None
@@ -742,6 +804,46 @@ def routes(root: str) -> list:
                     for m in views[cls].body:
                         if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in _METHODS:
                             _translate(m, [m.name.upper()], path, fw, rel, out, hooks_for(owner), errors_for(owner))
+    return out
+
+
+def _plugin(fn):
+    """A Bottle function plugin `def p(callback): [@wraps(callback)] def w(*a, **ka): PRE; return callback(*a, **ka)`
+    (or `rv = callback(*a, **ka); POST; return rv`) as [("before", PRE), ("after", POST)]. PRE is translated like a
+    before_request hook, POST like a Bottle after_request hook. Anything else: None (routes it wraps answer 501)."""
+    from types import SimpleNamespace as NS
+    if len(fn.args.args) != 1:
+        return [("bad", fn.name)]
+    cb = fn.args.args[0].arg
+    body = [s for s in fn.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+    if len(body) != 2 or not isinstance(body[0], ast.FunctionDef) or not isinstance(body[1], ast.Return) \
+            or _name(body[1].value) != body[0].name or isinstance(body[1].value, ast.Attribute):
+        return [("bad", fn.name)]
+    w = body[0]
+    if any(not (isinstance(x, ast.Call) and _fname(x) == "wraps") for x in w.decorator_list):
+        return [("bad", fn.name)]
+    st = [s for s in w.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+
+    def is_cb(e):
+        return isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == cb
+    i = next((k for k, x in enumerate(st) if (isinstance(x, ast.Return) and is_cb(x.value))
+              or (isinstance(x, ast.Assign) and is_cb(x.value))), None)
+    if i is None or any(isinstance(n, ast.Name) and n.id == cb for x in st[:i] for n in ast.walk(x)):
+        return [("bad", fn.name)]
+    pre, post = st[:i], []
+    if isinstance(st[i], ast.Assign):
+        t = st[i].targets
+        if len(t) != 1 or not isinstance(t[0], ast.Name) or not st[i + 1:] or not isinstance(st[-1], ast.Return) \
+                or _name(st[-1].value) != t[0].id or isinstance(st[-1].value, ast.Attribute):
+            return [("bad", fn.name)]
+        post = st[i + 1:-1]
+    elif st[i + 1:]:
+        return [("bad", fn.name)]
+    out = []
+    if pre:
+        out.append(("before", NS(body=pre, name=fn.name, args=w.args)))
+    if post:
+        out.append(("pafter", NS(body=post, name=fn.name, args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]))))
     return out
 
 

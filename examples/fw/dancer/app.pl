@@ -12,6 +12,7 @@ get '/gone' => sub { status 410; return 'Gone' };
 get '/db' => sub { return database->quick_select('t', {}) };
 post '/data' => sub { return { who => request->data->{who}, n => body_parameters->get('n') } };
 post '/form' => sub { status 201; return { title => body_parameters->get('title'), kind => 'form' } };
+any '/anyd' => sub { return { who => request->data->{who} } };
 prefix '/v' => sub {
   get '/info' => sub { return { scope => 'v' } };
 };

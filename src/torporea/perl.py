@@ -340,15 +340,39 @@ def _scopes(t: str) -> list:
 def _prefix_at(scopes, pos):
     """Nested prefixes join outer to inner; within one level the latest `under` wins (Mojolicious semantics)."""
     act = [s for s in scopes if s[0] < pos < s[1]]
-    pre, gated, last_end = "", False, None
+    pre, gated, last_end, prev, prev_gate = "", [], None, "", False
     for s in act:
         if last_end is not None and s[1] == last_end:
-            pre = pre[: len(pre) - len(prev)]  # a later `under` at the same level replaces the earlier one
+            # a later `under` at the same level replaces the earlier one (its prefix and its gate)
+            pre = pre[: len(pre) - len(prev)]
+            if prev_gate and gated is not True:
+                gated = gated[:-1]
         pre += s[2].rstrip("/")
-        if s[3]:
-            gated = s[3] if gated is False else True  # two gates in a row are not translated
-        prev, last_end = s[2].rstrip("/"), s[1]
+        if s[3] is True:
+            gated = True  # an unterminated gate body: not translated
+        elif s[3] and gated is not True:
+            gated = gated + [s[3]]  # nested gates run outer to inner
+        prev, last_end, prev_gate = s[2].rstrip("/"), s[1], bool(s[3])
     return pre, gated
+
+
+def _has_jq(x):
+    if isinstance(x, (tuple, list)):
+        if len(x) == 2 and x[0] in ("jq", "jqopt"):
+            return True
+        return any(_has_jq(y) for y in x)
+    return False
+
+
+def _no_jq(x):
+    """The tree with every JSON-body value replaced by undef (null in JSON, "" in text)."""
+    if isinstance(x, (tuple, list)):
+        if len(x) == 2 and x[0] == "jqopt":
+            return ("lit", None)
+        if len(x) == 2 and x[0] == "jq":
+            return ("lit", x[1][1] or "")
+        return type(x)(_no_jq(y) for y in x)
+    return x
 
 
 def _join(prefix, path):
@@ -383,17 +407,23 @@ def routes(root: str) -> list:
                 # an `under` with a callback is a gate (auth etc.); routes behind it are not translated
                 tr = translate(t[m.end():e - 1], params, ser) if e and gated is not True else None
                 node = _LAST[0] if tr is not None else None
-                if tr is not None and isinstance(gated, str):
-                    node = _gate(gated, params, node)
+                if tr is not None and isinstance(gated, list) and gated:
+                    for g in reversed(gated):  # the outer gate runs first, so it wraps the inner ones
+                        node = _gate(g, params, node) if node is not None else None
                     tr = rsemit.response("tree", node, 200, (), "input", "") if node is not None else None
-                if node is not None and ser and meth in ("POST", "PUT", "PATCH", "DELETE"):
-                    # Dancer2: a body that is not valid JSON makes the serializer fail -> 500
-                    node = ("dguard", node)
-                    tr = rsemit.response("tree", node, 200, (), "input", "")
                 for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
-                    if node is not None:
-                        NODES[(mm, path, rel)] = node
-                    out.append((mm, path, params, tr, rel))
+                    n, t2 = node, tr
+                    if n is not None and ser and mm == "GET" and _has_jq(n):
+                        # Dancer2 does not deserialize a GET body: request->data / body values are undef
+                        n = _no_jq(n)
+                        t2 = rsemit.response("tree", n, 200, (), "input", "")
+                    if n is not None and ser and mm in ("POST", "PUT", "PATCH", "DELETE"):
+                        # Dancer2 deserializes the body only for these methods (also under `any`): invalid JSON -> 500
+                        n = ("dguard", n)
+                        t2 = rsemit.response("tree", n, 200, (), "input", "")
+                    if n is not None:
+                        NODES[(mm, path, rel)] = n
+                    out.append((mm, path, params, t2, rel))
     return out
 
 

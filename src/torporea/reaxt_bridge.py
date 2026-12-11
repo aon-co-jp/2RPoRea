@@ -191,6 +191,8 @@ class _Gen:
             if v[0] != "int":
                 raise _No("int compare")
             e = "(%s == %di64)" % (self.int_(v[1]), lit)
+        elif v[0] == "qopt" and len(c) > 3 and c[3] == "perl":
+            e = "(%s.as_deref().unwrap_or(\"\") == %s)" % (self.q(v[1]), rs(lit))  # Perl: undef eq ""
         elif v[0] == "qopt":
             e = "(%s.as_deref() == Some(%s))" % (self.q(v[1]), rs(lit))
         elif v[0] == "str":

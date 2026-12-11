@@ -308,6 +308,10 @@ class _Fn:
         r = last.value
         if isinstance(r, ast.Call) and _fname(r) == "abort":
             return self.abort(r)
+        if self.fw == "flask" and isinstance(r, ast.Call) and isinstance(r.func, ast.Name) and r.func.id == "make_response" \
+                and 1 <= len(r.args) <= 3 and not r.keywords:
+            # Flask make_response(body[, status][, headers]) answers like the tuple form
+            r = r.args[0] if len(r.args) == 1 else ast.Tuple(elts=list(r.args), ctx=ast.Load())
         status, headers = 200, []
         if isinstance(r, ast.Tuple):
             if not 2 <= len(r.elts) <= 3:
@@ -653,6 +657,7 @@ def routes(root: str) -> list:
                     and isinstance(node.value, ast.Call) and _fname(node.value) in ("Flask", "Blueprint", "Bottle"):
                 fw_of[node.targets[0].id] = fw
     merged = {}  # Bottle: child app name -> parent that merged it
+    bp_parent = {}  # Flask: blueprint -> the app or blueprint it is registered on
     hooks = {}  # owner name (None: Bottle's default app) -> [("before" | "after", function)]
     bp_names = set()
     for _, fw, tree in files:
@@ -664,6 +669,9 @@ def routes(root: str) -> list:
                 p = _str_kw(node, "url_prefix")
                 if p is not None:
                     prefix[node.args[0].id] = p
+                # Flask 2.0+: bp.register_blueprint(child) nests child under bp (its prefix, hooks and handlers)
+                if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                    bp_parent[node.args[0].id] = node.func.value.id
             # Bottle: parent.mount('/p', child) serves child's routes under /p (child keeps its own hooks)
             if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) == "mount" and len(node.args) == 2 \
                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str) and isinstance(node.args[1], ast.Name):
@@ -733,6 +741,16 @@ def routes(root: str) -> list:
                 return [("bad", n)]
             out += pl
         return out
+    def chain(o):  # o and the blueprints it is nested in, innermost first
+        out = [o]
+        while out[-1] in bp_parent and bp_parent[out[-1]] in bp_names and bp_parent[out[-1]] not in out:
+            out.append(bp_parent[out[-1]])
+        return out
+    own = dict(prefix)
+    for b in list(bp_names):
+        c = chain(b)
+        if len(c) > 1:
+            prefix[b] = "".join(own.get(x, "").rstrip("/") for x in reversed(c[1:])) + own.get(b, "")
     app_hooks = [h for o, hs in hooks.items() if o not in bp_names and fw_of.get(o) == "flask" for h in hs]
 
     NOT_PORTED.clear()
@@ -774,12 +792,13 @@ def routes(root: str) -> list:
     def errors_for(owner):
         e = dict(errs.get(None, {}))
         if owner in bp_names:
-            e.update(errs.get(owner, {}))  # a blueprint's own handler wins for its routes
+            for b in reversed(chain(owner)):  # outer blueprints first, the route's own blueprint wins
+                e.update(errs.get(b, {}))
         return e
 
     def hooks_for(owner):
         if fw_of.get(owner) == "flask" or owner in bp_names:
-            return app_hooks + (hooks.get(owner, []) if owner in bp_names else [])
+            return app_hooks + ([h for b in reversed(chain(owner)) for h in hooks.get(b, [])] if owner in bp_names else [])
         while owner in merged:
             owner = merged[owner]
         # Bottle: the decorated app's hooks; module-level @hook(...) belongs to the default app (owner None)
@@ -799,6 +818,7 @@ def routes(root: str) -> list:
         except _No:
             NOT_FOUND[0] = None
     out = []
+    funcs = {rel: {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))} for rel, _, tree in files}
     for rel, fw, tree in files:
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -809,7 +829,7 @@ def routes(root: str) -> list:
                         extra = plugin_hooks(owner, d) if fw == "bottle" else []
                         _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner) + extra, errors_for(owner))
             if isinstance(node, ast.Call) and _fname(node) == "add_url_rule" and node.args                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                vf = next((k.value for k in node.keywords if k.arg == "view_func"), None)
+                vf = next((k.value for k in node.keywords if k.arg == "view_func"), node.args[2] if len(node.args) > 2 else None)
                 cls = vf.func.value.id if isinstance(vf, ast.Call) and isinstance(vf.func, ast.Attribute) and vf.func.attr == "as_view" and isinstance(vf.func.value, ast.Name) else None
                 owner = node.func.value.id if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else None
                 if cls in views:
@@ -817,6 +837,16 @@ def routes(root: str) -> list:
                     for m in views[cls].body:
                         if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in _METHODS:
                             _translate(m, [m.name.upper()], path, fw, rel, out, hooks_for(owner), errors_for(owner))
+                elif fw == "flask" and isinstance(vf, ast.Name) and vf.id in funcs.get(rel, {}):
+                    # app.add_url_rule('/p', 'endpoint', view, methods=[...]): a plain view function (GET by default)
+                    ms = next((k.value for k in node.keywords if k.arg == "methods"), None)
+                    if ms is None:
+                        methods = ["GET"]
+                    elif isinstance(ms, (ast.List, ast.Tuple)) and all(isinstance(x, ast.Constant) and isinstance(x.value, str) for x in ms.elts):
+                        methods = [x.value.upper() for x in ms.elts]
+                    else:
+                        continue
+                    _translate(funcs[rel][vf.id], methods, _join(prefix.get(owner, ""), node.args[0].value), fw, rel, out, hooks_for(owner), errors_for(owner))
     return out
 
 

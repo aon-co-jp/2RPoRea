@@ -275,7 +275,7 @@ def _err_msg(leaf):
 
 def emit_tree(mn, path, node, ints, none_text, checks=(), fields=None):
     """(defs, (tin, tout), closure, notes) or None."""
-    params = list(fields) if fields else re.findall(r"[:*](\w+)", path)
+    params = list(fields) if fields is not None else re.findall(r"[:*](\w+)", path)
     g = _Gen(mn, params, ints, none_text)
     try:
         for p in params:
@@ -338,8 +338,9 @@ def emit_tree(mn, path, node, ints, none_text, checks=(), fields=None):
             if cond.startswith("LIT:") else
             "if !(!i.%s.is_empty() && i.%s.chars().all(|c| %s)) { return Err(reaxt::backend::Denied::new(404, \"Not Found\")); } "
             % (n, n, cond) for n, cond in checks)
-        if "_nd(c)" in pre:
-            g.defs.append("    " + perl.ND_FN)
+        for key, fn in (("_nd(c)", perl.ND_FN), ("_w(c)", perl.W_FN)):
+            if key in pre:
+                g.defs.append("    " + fn)
     except _No:
         return None
     fields = ["%s: String" % p for p in params] + ["%s: Option<String>" % q for q in g.query] \

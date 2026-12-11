@@ -97,3 +97,24 @@ def extra_route():
 
 
 app.merge(extra)
+
+
+def need_key(callback):
+    """Bottle plugin: rejects requests without ?key=k1 and tags the response."""
+    def wrapper(*args, **kwargs):
+        if request.query.get("key") != "k1":
+            abort(401, "key required")
+        rv = callback(*args, **kwargs)
+        response.set_header("X-Plugin", "need_key")
+        return rv
+    return wrapper
+
+
+@app.get("/guarded", apply=[need_key])
+def guarded():
+    return "inside"
+
+
+@app.get("/skipped", apply=[need_key], skip=[need_key])
+def skipped():
+    return "open"

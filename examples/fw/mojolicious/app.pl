@@ -42,4 +42,15 @@ group {
   under '/key' => sub ($c) { return 1 unless $c->param('k') ne 'ok'; return; };
   get '/x' => sub ($c) { $c->render(text => 'key ok') };
 };
+group {
+  under '/two' => sub ($c) {
+    return 1 if $c->req->headers->header('X-Token') eq 't1';
+    $c->render(json => {error => 'outer'}, status => 401);
+    return undef;
+  };
+  group {
+    under '/in' => sub ($c) { return 1 if $c->param('k') eq 'ok'; return; };
+    get '/z' => sub ($c) { $c->render(text => 'two gates') };
+  };
+};
 app->start;

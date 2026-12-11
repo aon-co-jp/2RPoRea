@@ -14,6 +14,7 @@ post '/data' => sub { return { who => request->data->{who}, n => body_parameters
 post '/form' => sub { status 201; return { title => body_parameters->get('title'), kind => 'form' } };
 any '/anyd' => sub { return { who => request->data->{who} } };
 get qr{^/re/(\d+)$} => sub { my ($n) = splat; return { n => $n } };
+get qr{/loose/(\w+)} => sub { return "loose" };
 any ['get', 'post'] => '/both' => sub { 'both' };
 prefix '/v' => sub {
   get '/info' => sub { return { scope => 'v' } };

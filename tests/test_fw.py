@@ -326,4 +326,22 @@ def test_bottle_params_and_callback_routes():
 def test_dancer_method_list_and_regex_listed():
     r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
     assert ("GET", "/both") in r and ("POST", "/both") in r and ("PUT", "/both") not in r
-    assert any("regex route" in m for m in perl.MISSING)
+    # anchored simple regex: served with a placeholder; unanchored: listed only
+    assert ("GET", "/re/:_s1") in r and r[("GET", "/re/:_s1")][3] is not None
+    assert "is_ascii_digit" in r[("GET", "/re/:_s1")][3][1]
+    assert any("loose" in m and "regex route" in m for m in perl.MISSING)
+    assert not any("/re/" in m for m in perl.MISSING)
+
+
+def test_flask_defaults_and_trailing_slash_308():
+    rts = pyweb.routes(os.path.join(EX, "flask"))
+    r = {(x[0], x[1]): x for x in rts}
+    assert ("GET", "/users/") in r and ("GET", "/users/page/:page") in r
+    assert '"page"' in r[("GET", "/users/")][3][1] and "1i64" in r[("GET", "/users/")][3][1]
+    import tempfile
+    d = tempfile.mkdtemp()
+    pyweb.write(os.path.join(EX, "flask"), d)
+    main = open(os.path.join(d, "src", "main.rs"), encoding="utf-8").read()
+    assert "strict_slashes(true)" in main
+    assert '/// GET /users <-' in main and '/// GET /dir <-' in main and "PERMANENT_REDIRECT" in main
+    assert '/// GET /slash <-' in main  # strict_slashes=False: bare form served by the view itself

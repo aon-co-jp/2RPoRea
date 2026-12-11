@@ -184,3 +184,9 @@ def slash():
 @app.get("/dir/")
 def directory():
     return "dir"
+
+
+@app.route("/users/", defaults={"page": 1})
+@app.route("/users/page/<int:page>")
+def users(page):
+    return {"page": page, "next": page + 1}

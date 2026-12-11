@@ -425,6 +425,65 @@ def _join(prefix, path):
 
 
 _QR_ROUTE = re.compile(r"^\s*(?:(?:get|post|put|del|delete|patch|any)\s*(?:\(\s*)?qr\s*[{/(!#|\[][^\n]*)", re.M)
+_QR_FULL = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?qr\s*\{([^}\n]*)\}\s*(?:,|=>)\s*sub\b[^{]*\{", re.M)
+_QR_SEG = {r"(\d+)": "digits", r"(\w+)": "word", r"([^/]+)": "any"}
+_QR_CHECK = {"digits": "b.is_ascii_digit()", "word": "b.is_ascii_alphanumeric() || b == b'_'", "any": "true"}
+
+
+def _qr_route(t, start, rel, ser, out):
+    """Dancer2 `get qr{^/re/(\\d+)$} => sub { my ($n) = splat; ... }`. Only anchored patterns whose
+    segments are literals or one whole capture `(\\d+)` / `(\\w+)` / `([^/]+)` are served; a capture that does
+    not match its class answers 404 (Dancer tries no other route and answers 404). Returns True when served."""
+    m = _QR_FULL.match(t, start)
+    if not m or not re.search(r"^\s*use\s+Dancer2?\b", t, re.M):
+        return False
+    rx = m.group(2)
+    if not (rx.startswith("^/") and rx.endswith("$")):
+        return False  # unanchored patterns match substrings; not reproducible with fixed paths
+    segs, caps, kinds = [], [], []
+    for sg in rx[2:-1].replace("\\/", "/").split("/"):
+        if sg in _QR_SEG:
+            caps.append("_s%d" % (len(caps) + 1))
+            kinds.append(_QR_SEG[sg])
+            segs.append(":" + caps[-1])
+        elif re.fullmatch(r"(?:[A-Za-z0-9_-]|\\\.)+", sg):
+            segs.append(sg.replace("\\.", "."))
+        else:
+            return False
+    path = "/" + "/".join(segs)
+    e = _balanced(t, m.end() - 1)
+    if not e:
+        return False
+    body = t[m.end():e - 1]
+    sm = re.search(r"\bmy\s*\(([^)]*)\)\s*=\s*splat\s*;", body)
+    if re.search(r"\bsplat\b", body) and not sm:
+        return False
+    if sm:
+        names = [x.strip() for x in sm.group(1).split(",") if x.strip()]
+        if len(names) > len(caps) or any(not re.fullmatch(r"\$\w+", x) for x in names):
+            return False
+        body = body[:sm.start()] + body[sm.end():]
+        for nm, cp in zip(names, caps):
+            body = re.sub(re.escape(nm) + r"\b(?!\s*=)", "route_parameters->get('%s')" % cp, body)
+    meth = {"del": "DELETE", "delete": "DELETE", "any": "ANY"}.get(m.group(1), m.group(1).upper())
+    _LAST[0] = None
+    tr = translate(body, caps, ser)
+    node = _LAST[0] if tr is not None else None
+    checks = " ".join("if !{ let v = params.get(%s).unwrap_or(\"\"); !v.is_empty() && v.bytes().all(|b| %s) } "
+                      "{ return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\"); }"
+                      % ('"%s"' % c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k != "any")
+    for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
+        n, t2 = node, tr
+        if n is not None and ser and mm in ("POST", "PUT", "PATCH", "DELETE"):
+            n = ("dguard", n)
+            t2 = rsemit.response("tree", n, 200, (), "input", "")
+        if t2 is not None and checks:
+            t2 = ("raw", checks + " " + t2[1], t2[2])
+        # not added to NODES: Reaxt inputs cannot carry the capture class check
+        out.append((mm, path, caps, t2, rel))
+    return True
+
+
 MISSING = []  # routes found but not served (no fixed path), for MIGRATION.md
 
 
@@ -445,8 +504,10 @@ def routes(root: str) -> list:
             ser = bool(re.search(r"^\s*set\s+serializer\s*=>\s*['\"]JSON['\"]", t, re.M))
             scopes = _scopes(t)
             for q in _QR_ROUTE.finditer(t):
-                # Dancer regex routes (qr{...}, captures via splat / captures) and method lists (any [..] => ..)
-                # have no fixed path for the router: listed, not served
+                # Dancer regex routes: a simple anchored qr{^/a/(\d+)$} becomes a fixed path with placeholders
+                # (served, captures via `my (..) = splat;`); anything else has no fixed path: listed, not served
+                if _qr_route(t, q.start(), rel, ser, out):
+                    continue
                 MISSING.append("`%s` (%s, line %d): %s; not served by the converted server"
                                % (re.sub(r"\s+", " ", q.group(0).strip())[:80], rel, t.count("\n", 0, q.start()) + 1,
                                   "regex route"))

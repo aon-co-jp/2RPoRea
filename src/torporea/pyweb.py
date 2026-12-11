@@ -683,19 +683,32 @@ def routes(root: str) -> list:
                             and isinstance(d.args[0], ast.Constant) and d.args[0].value in ("before_request", "after_request"):
                         owner = d.func.value.id if isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
                         hooks.setdefault(owner, []).append((d.args[0].value.split("_")[0], node))
-    plugins, installed = {}, {}
+    plugins, installed, plugin_names = {}, {}, {}
+
+    def pname(a):
+        # an instance `P()` of a project class plugin is that plugin; anything else is named by its source text
+        if isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and not a.args and not a.keywords:
+            return a.func.id
+        if isinstance(a, ast.Constant) and isinstance(a.value, str):
+            return plugin_names.get(a.value, a.value)  # skip='name' matches the plugin's `name` attribute
+        return a.id if isinstance(a, ast.Name) else ast.unparse(a)
     for _, fw, tree in files:
         if fw != "bottle":
             continue
         for node in tree.body:
             if isinstance(node, ast.FunctionDef):
                 plugins[node.name] = _plugin(node)
+            if isinstance(node, ast.ClassDef):
+                pl, nm = _class_plugin(node)
+                plugins[node.name] = pl
+                if nm:
+                    plugin_names[nm] = node.name
         for node in ast.walk(tree):
             # Bottle: app.install(plugin) / module install(plugin) (the default app)
             if isinstance(node, ast.Call) and _fname(node) == "install" and len(node.args) == 1:
                 o = node.func.value.id if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else None
                 a = node.args[0]
-                installed.setdefault(o, []).append(a.id if isinstance(a, ast.Name) else ast.unparse(a))
+                installed.setdefault(o, []).append(pname(a))
 
     def plugin_hooks(owner, d):
         """Bottle wraps a callback with the app's installed plugins, then the route's apply= list; the first
@@ -705,13 +718,13 @@ def routes(root: str) -> list:
         ap = kw.get("apply")
         if ap is not None:
             items = ap.elts if isinstance(ap, (ast.List, ast.Tuple)) else [ap]
-            names += [x.id if isinstance(x, ast.Name) else ast.unparse(x) for x in items]
+            names += [pname(x) for x in items]
         sk = kw.get("skip")  # skips installed and applied plugins alike
         if isinstance(sk, ast.Constant) and sk.value is True:
             names = []
         elif sk is not None:
             items = sk.elts if isinstance(sk, (ast.List, ast.Tuple)) else [sk]
-            drop = {x.id if isinstance(x, ast.Name) else ast.unparse(x) for x in items}
+            drop = {pname(x) for x in items}
             names = [n for n in names if n not in drop]
         out = []
         for n in names:
@@ -845,6 +858,41 @@ def _plugin(fn):
     if post:
         out.append(("pafter", NS(body=post, name=fn.name, args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]))))
     return out
+
+
+def _class_plugin(cls):
+    """A Bottle class plugin (`name`, `api = 2`, `apply(self, callback, route)` returning a wrapper) whose
+    wrapper has the function-plugin shape and uses neither `self` nor `route`; `setup`/`close` may only be
+    empty and `__init__` may take no arguments. Returns (hooks or a "bad" marker, the plugin's name string)."""
+    nm, ap, bad = None, None, [("bad", cls.name)]
+    for st in cls.body:
+        if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name) \
+                and isinstance(st.value, ast.Constant):
+            if st.targets[0].id == "name" and isinstance(st.value.value, str):
+                nm = st.value.value
+            elif st.targets[0].id == "api" and st.value.value != 2:
+                return bad, nm
+        elif isinstance(st, ast.FunctionDef):
+            body = [x for x in st.body if not (isinstance(x, ast.Expr) and isinstance(x.value, ast.Constant))]
+            if st.name == "apply":
+                ap = st
+            elif st.name in ("setup", "close", "__init__"):
+                if st.name == "__init__" and len(st.args.args) != 1:
+                    return bad, nm
+                if not all(isinstance(x, ast.Pass) for x in body):
+                    return bad, nm
+            else:
+                return bad, nm
+        elif not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant)) and not isinstance(st, ast.Pass):
+            return bad, nm
+    if ap is None or len(ap.args.args) != 3:
+        return bad, nm
+    self_, cb, route = (a.arg for a in ap.args.args)
+    if any(isinstance(n, ast.Name) and n.id in (self_, route) for x in ap.body for n in ast.walk(x)):
+        return bad, nm
+    fake = ast.FunctionDef(name=cls.name, args=ast.arguments(posonlyargs=[], args=[ast.arg(arg=cb)], kwonlyargs=[], kw_defaults=[], defaults=[]),
+                           body=ap.body, decorator_list=[])
+    return _plugin(fake), nm
 
 
 def _name(e):

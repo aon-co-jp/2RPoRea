@@ -356,6 +356,47 @@ def _prefix_at(scopes, pos):
     return pre, gated
 
 
+_STASH_SET = re.compile(r"\$\w+->stash\(\s*(.*)\)", re.S)
+
+
+def _gate_stash(gates, params):
+    """Leading `$c->stash(k => V, ...);` statements of each gate, V a string/number literal or `$c->param('q')`.
+    Returns (gates without them, {k: perl source of V}) — inner gates override outer ones — or None when a
+    stash statement has another shape or its key is also a route placeholder (the capture would win)."""
+    out, stash = [], {}
+    for g in gates:
+        b = re.sub(r"(?m)#.*$", "", g)
+        b = re.sub(r"^\s*my\s*\(?\s*\$\w+\s*\)?\s*=\s*(?:shift|@_)\s*;", "", b).strip()
+        st = _split(b)
+        i = 0
+        while i < len(st) and re.match(r"\$\w+->stash\(", st[i]):
+            m = _STASH_SET.fullmatch(st[i].strip())
+            if not m:
+                return None
+            pairs = re.findall(r"""\s*(\w+|'\w+'|"\w+")\s*=>\s*('(?:[^'\\])*'|"(?:[^"\\$@])*"|-?\d+|\$\w+->param\(\s*['"]\w+['"]\s*\))\s*(?:,|$)""", m.group(1))
+            rebuilt = ",".join("%s=>%s" % pr for pr in pairs)
+            if not pairs or re.sub(r"\s", "", rebuilt) != re.sub(r"\s", "", m.group(1)).rstrip(","):
+                return None
+            for k, v in pairs:
+                k = k.strip("'\"")
+                if k in params:
+                    return None
+                stash[k] = v
+            i += 1
+        if i == 0:
+            out.append(g)
+            continue
+        out.append(";\n".join(st[i:]) + ";")
+    return out, stash
+
+
+def _use_stash(body, stash):
+    """`$c->stash('k')` in the route reads what the gate stored."""
+    for k, v in stash.items():
+        body = re.sub(r"""\$\w+->stash\(\s*['"]%s['"]\s*\)""" % re.escape(k), lambda _m, v=v: v, body)
+    return body
+
+
 def _has_jq(x):
     if isinstance(x, (tuple, list)):
         if len(x) == 2 and x[0] in ("jq", "jqopt"):
@@ -404,8 +445,16 @@ def routes(root: str) -> list:
                 params = re.findall(r":(\w+)", path)
                 e = _balanced(t, m.end() - 1)
                 _LAST[0] = None
+                body = t[m.end():e - 1] if e else ""
+                if isinstance(gated, list) and gated:
+                    sv = _gate_stash(gated, params)
+                    if sv is None:
+                        gated = True
+                    else:
+                        gated, stash = sv
+                        body = _use_stash(body, stash)
                 # an `under` with a callback is a gate (auth etc.); routes behind it are not translated
-                tr = translate(t[m.end():e - 1], params, ser) if e and gated is not True else None
+                tr = translate(body, params, ser) if e and gated is not True else None
                 node = _LAST[0] if tr is not None else None
                 if tr is not None and isinstance(gated, list) and gated:
                     for g in reversed(gated):  # the outer gate runs first, so it wraps the inner ones

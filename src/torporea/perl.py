@@ -24,7 +24,7 @@ import re
 from . import rsemit
 from .php import _balanced, render_main
 
-_ROUTE = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?(['\"])(.*?)\2\s*(?:,|=>)\s*sub\s*(?:\([^)]*\)\s*)?\{", re.M)
+_ROUTE = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?(?:\[([^\]]*)\]\s*(?:,|=>)\s*)?(['\"])(.*?)\3\s*(?:,|=>)\s*sub\s*(?:\([^)]*\)\s*)?\{", re.M)
 
 
 class _Unsupported(Exception):
@@ -424,7 +424,12 @@ def _join(prefix, path):
     return prefix + ("" if path == "/" else path) if path.startswith("/") else prefix + "/" + path
 
 
+_QR_ROUTE = re.compile(r"^\s*(?:(?:get|post|put|del|delete|patch|any)\s*(?:\(\s*)?qr\s*[{/(!#|\[][^\n]*)", re.M)
+MISSING = []  # routes found but not served (no fixed path), for MIGRATION.md
+
+
 def routes(root: str) -> list:
+    MISSING.clear()
     out = []
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x not in ("local", "blib", ".git", "node_modules")]
@@ -439,10 +444,22 @@ def routes(root: str) -> list:
             rel = os.path.relpath(p, root).replace("\\", "/")
             ser = bool(re.search(r"^\s*set\s+serializer\s*=>\s*['\"]JSON['\"]", t, re.M))
             scopes = _scopes(t)
+            for q in _QR_ROUTE.finditer(t):
+                # Dancer regex routes (qr{...}, captures via splat / captures) and method lists (any [..] => ..)
+                # have no fixed path for the router: listed, not served
+                MISSING.append("`%s` (%s, line %d): %s; not served by the converted server"
+                               % (re.sub(r"\s+", " ", q.group(0).strip())[:80], rel, t.count("\n", 0, q.start()) + 1,
+                                  "regex route"))
             for m in _ROUTE.finditer(t):
                 meth = {"del": "DELETE", "any": "ANY"}.get(m.group(1), m.group(1).upper())
+                if m.group(2) is not None:  # any ['get', 'post'] => '/p' (Mojolicious: any [qw(GET POST)] => '/p')
+                    ms = re.findall(r"\w+", re.sub(r"\bqw\b", "", m.group(2)))
+                    ms = [{"del": "DELETE"}.get(x.lower(), x.upper()) for x in ms]
+                    if m.group(1) != "any" or not ms or any(x not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") for x in ms):
+                        continue
+                    meth = ms
                 pre, gated = _prefix_at(scopes, m.start())
-                path = re.sub(r"<(\w+)>", r":\1", _join(pre, m.group(3)))
+                path = re.sub(r"<(\w+)>", r":\1", _join(pre, m.group(4)))
                 path = re.sub(r"[:*](\w+)", r":\1", path)
                 params = re.findall(r":(\w+)", path)
                 e = _balanced(t, m.end() - 1)
@@ -465,7 +482,9 @@ def routes(root: str) -> list:
                     for g in reversed(gated):  # the outer gate runs first, so it wraps the inner ones
                         node = _gate(g, params, node) if node is not None else None
                     tr = rsemit.response("tree", node, 200, (), "input", "") if node is not None else None
-                for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else [meth]):
+                for mm in (["GET", "POST", "PUT", "DELETE"] if meth == "ANY" else meth if isinstance(meth, list) else [meth]):
+                    if mm in ("HEAD", "OPTIONS"):
+                        continue
                     n, t2 = node, tr
                     if n is not None and ser and mm == "GET" and _has_jq(n):
                         # Dancer2 does not deserialize a GET body: request->data / body values are undef
@@ -496,4 +515,4 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     done = sum(1 for r in rts if r[3] is not None)
     return {"routes": len(rts), "translated": done, "todo": len(rts) - done,
             "patch": sum(1 for r in rts if r[0] == "PATCH"),
-            "untranslated": [(r[0], r[1], r[4], "") for r in rts if r[3] is None]}
+            "untranslated": [(r[0], r[1], r[4], "") for r in rts if r[3] is None], "missing": list(MISSING)}

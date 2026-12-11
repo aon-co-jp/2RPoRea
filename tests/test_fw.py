@@ -308,3 +308,22 @@ def test_mojo_unset_stash_and_blank_compare():
     r = {x[1]: x for x in perl.routes(os.path.join(EX, "mojolicious"))}
     assert 'unwrap_or("")' in str(r["/blank/x"][3]).replace('\\"', '"')
     assert "nick" not in str(r["/me/who"][3])
+
+
+def test_flask_redirect_url_for_and_response():
+    r = {x[1]: x for x in pyweb.routes(os.path.join(EX, "flask"))}
+    assert '"/status"' in str(r["/home"][3]) and "301" in str(r["/legacy"][3])
+    assert "/admin/reports/daily" in str(r["/to-report"][3])
+    assert "text/csv" in str(r["/csv"][3]) and "text/plain" in str(r["/plain"][3])
+
+
+def test_bottle_params_and_callback_routes():
+    r = {(x[0], x[1]): x for x in pyweb.routes(os.path.join(EX, "bottle"))}
+    assert "or_else" in str(r[("GET", "/param")][3])
+    assert r[("GET", "/ping2")][3] is not None and r[("POST", "/ping3")][3] is not None
+
+
+def test_dancer_method_list_and_regex_listed():
+    r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
+    assert ("GET", "/both") in r and ("POST", "/both") in r and ("PUT", "/both") not in r
+    assert any("regex route" in m for m in perl.MISSING)

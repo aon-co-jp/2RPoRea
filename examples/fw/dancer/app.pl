@@ -17,6 +17,10 @@ get qr{^/re/(\d+)$} => sub { my ($n) = splat; return { n => $n } };
 get qr{/loose/(\w+)} => sub { return "loose" };
 get qr{^/files/(.+)$} => sub { my ($p) = splat; return "file " . $p };
 get qr{^/span/(\d+)-(\w+)\.txt$} => sub { my ($a, $b) = splat; return { from => $a, tag => $b } };
+get qr{^/word/(\w+)$} => sub { my ($w) = splat; return "word " . $w };
+get qr{^/ascii/(\d+)$}a => sub { my ($d) = splat; return "ascii " . $d };
+get qr{^/Docs/(\w+)$}i => sub { my ($page) = splat; return "docs " . $page };
+get qr{^/multi/(\d+)$}s => sub { return "s flag" };
 any ['get', 'post'] => '/both' => sub { 'both' };
 prefix '/v' => sub {
   get '/info' => sub { return { scope => 'v' } };

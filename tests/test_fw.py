@@ -377,3 +377,19 @@ def test_mojo_restrictions_and_unicode_digits():
     assert "_nd(c)" in r[("GET", "/num/:id")][3][1]
     assert 'matches!(v.as_str(), "csv" | "json")' in r[("GET", "/fmt/:kind")][3][1]
     assert "(0x660, 0x669)" in perl.ND_FN  # Arabic-Indic digits are \\d in Perl
+
+
+def test_perl_word_table_invalid_utf8_and_qr_modifiers():
+    r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
+    assert "_w(c)" in r[("GET", "/word/:w")][3][1] and "(ok || c.is_ascii())" in r[("GET", "/word/:w")][3][1]
+    assert "c.is_ascii_digit()" in r[("GET", "/ascii/:d")][3][1] and "_nd(c)" not in r[("GET", "/ascii/:d")][3][1]
+    docs = [k for k in r if k[1].startswith("/:_g")]
+    assert docs and "_istarts(rest, \"Docs\")" in r[docs[0]][3][1]
+    assert not any(k[1].startswith("/multi") for k in r)  # /s is not translated
+    assert any("multi" in m for m in perl.MISSING)
+    # \w covers combining marks (Mn) and connector punctuation; not ½ (No)
+    import unicodedata
+    assert "0x300" in perl.W_FN.lower() or "(0x300," in perl.W_FN
+    m = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "mojolicious"))}
+    assert "c.is_ascii_digit()" in m[("GET", "/anum/:id")][3][1]
+    assert "(ok || c.is_ascii())" not in m[("GET", "/w/:name")][3][1]  # Mojolicious: unicode_strings

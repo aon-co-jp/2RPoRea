@@ -757,3 +757,21 @@
   - Not translated (listed in MIGRATION.md): any other qr, or a qr with modifiers.
   - Rejected: `char::is_numeric`, because it also accepts No/Nl characters such as ½.
   - 176 pytest pass.
+
+### 2026-12-11 Perl の `\w`・不正な UTF-8 の経路・修飾子付きの qr / Perl `\w`, invalid UTF-8 in paths, qr modifiers
+- 日本語:
+  - **`\w`**: Perl の `\p{Word}`(英字・結合文字・Nd・Nl・連結句読点・ZWNJ/ZWJ、Other_Alphabetic の丸囲み英字など)の表を unicodedata から作り、`_w` として出力に入れる(796区間、二分探索)。結合文字を含む `/word/e%CC%81t%C3%A9` と `a_b‿c` は 200、`½` は 404。
+  - **不正な UTF-8**: Dancer2 の `Request::path` は、正しい UTF-8 なら文字に戻し、そうでなければ警告を出してバイトのまま残す(`strict_utf8` が無いとき。出典: Dancer2 main の Request.pm の `_decode_bytes` と `_invalid_utf8`)。そこで経路を復号する補助 `_pdec` を作り、不正なら1バイトを1文字として扱う。Dancer2 は `unicode_strings` を有効にしないので、バイトのままの文字列では `\d`・`\w` が ASCII だけに一致する。Mojolicious は Mojo::Base -strict で有効になるので、Latin-1 の é にも `\w` が一致する。
+    - 実測: Dancer の `/word/%E9t%E9` と `/re/%FF` は 404、`/files/a%FFb` は 200 で `file aÿb`。Mojolicious の `/w/%E9t%E9` は 200 で `w été`。
+  - **修飾子**: `/a`(ASCII の `\d`・`\w`)、`/u`、`/i`(英字の区間は大文字小文字を区別しない。`_istarts` で1文字ずつ比べ、ルーターが最初に一致した経路を使うため、この経路は最後に登録する)、`/x`(空白やコメントの無い形)を訳す。`/s`・`/m` などは訳さず、MIGRATION.md に載せる。
+    - 実測: `/ascii/12` は 200、`/ascii/٥` は 404。`/docs/x`・`/DOCS/x` は 200、`/Doc/x` は 404。`/multi/1`(`/s`)は 404(訳していない)。Mojolicious の `qr/\d+/a` で `/anum/۷` は 404、`/num/۷` は 200。Reaxt の `GetWordByW`・`GetAsciiByD`・`GetAnumById` も同じ。
+  - 採用しなかった案: `strict_utf8` の 500 は、アプリ全体の設定でどの経路にも効くため対象外にした。`/i` の完全な case folding(ß と ss など、複数の文字になる変換)は採らず、1文字の小文字・大文字での比較で近似する。
+  - pytest は177件。
+- English:
+  - **`\w`**: a `\p{Word}` table (letters, marks, Nd, Nl, connector punctuation, ZWNJ/ZWJ, plus Other_Alphabetic circled letters), built from unicodedata, is emitted as `_w` (796 ranges, binary search). `/word/e%CC%81t%C3%A9` and `a_b‿c` → 200, `½` → 404.
+  - **Invalid UTF-8**: Dancer2 `Request::path` decodes valid UTF-8 to characters and otherwise warns and keeps the bytes, when `strict_utf8` is off (source: `_decode_bytes` and `_invalid_utf8` in Request.pm on Dancer2 main). A helper `_pdec` now decodes the path and, for invalid UTF-8, treats each byte as one character. Dancer2 does not enable `unicode_strings`, so `\d` and `\w` match ASCII only on such byte strings. Mojolicious enables it via Mojo::Base -strict, so `\w` also matches a Latin-1 é there.
+    - Measured: Dancer `/word/%E9t%E9` and `/re/%FF` → 404, `/files/a%FFb` → 200 `file aÿb`. Mojolicious `/w/%E9t%E9` → 200 `w été`.
+  - **Modifiers**: `/a` (ASCII `\d`/`\w`), `/u`, `/i` and `/x` (only when the pattern has no whitespace or comments) are translated. With `/i`, letter segments are compared case-insensitively character by character with `_istarts`; because the router uses the first match, these routes are registered last. `/s`, `/m` and the rest stay untranslated and are listed in MIGRATION.md.
+    - Measured: `/ascii/12` → 200, `/ascii/٥` → 404. `/docs/x` and `/DOCS/x` → 200, `/Doc/x` → 404. `/multi/1` (`/s`) → 404 (not translated). Mojolicious `qr/\d+/a`: `/anum/۷` → 404 while `/num/۷` → 200. The Reaxt actions `GetWordByW`, `GetAsciiByD` and `GetAnumById` give the same results.
+  - Rejected: the `strict_utf8` 500, because it is an app-wide setting that applies to every route. Full case folding for `/i` (multi-character folds such as ß and ss) is also not done; single-character lower/upper comparison approximates it.
+  - 177 pytest pass.

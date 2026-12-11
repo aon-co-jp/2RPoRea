@@ -15,6 +15,8 @@ get '/search' => sub ($c) {
 post '/items' => sub ($c) { $c->render(text => 'created', status => 201) };
 get '/status' => sub ($c) { $c->render(json => {ok => 1, tags => ['a', 'b'], nil => undef}) };
 get '/num/:id' => [id => qr/\d+/] => sub ($c) { $c->render(json => {id => $c->param('id')}) };
+get '/anum/:id' => [id => qr/\d+/a] => sub ($c) { $c->render(text => 'anum ' . $c->param('id')) };
+get '/w/:name' => [name => qr/\w+/] => sub ($c) { $c->render(text => 'w ' . $c->param('name')) };
 get '/fmt/:kind' => [kind => ['csv', 'json']] => sub ($c) { $c->render(text => 'kind ' . $c->param('kind')) };
 get '/gone' => sub ($c) { $c->render(text => 'Gone', status => 410) };
 get '/db' => sub ($c) { $c->render(json => $c->app->db->rows) };

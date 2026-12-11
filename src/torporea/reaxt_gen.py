@@ -12,7 +12,7 @@ import re
 
 
 def _method_name(m: str, path: str) -> str:
-    words = re.findall(r"[A-Za-z0-9]+", path.replace(":", " By "))
+    words = re.findall(r"[A-Za-z0-9]+", path.replace(":", " By ").replace("*", " By "))
     body = "".join(w[:1].upper() + w[1:] for w in words) or "Root"
     prefix = {"GET": "Get", "POST": "", "PUT": "Put", "PATCH": "Patch", "DELETE": "Delete"}.get(m, "")
     return prefix + body

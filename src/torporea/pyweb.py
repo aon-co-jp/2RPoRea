@@ -683,14 +683,15 @@ def _handle_errors(node, handlers, fw):
 
 def _with_default_redirect(tr, rd, ints):
     """Werkzeug: when the values matched by this rule equal another rule's defaults, answer 308 to that rule
-    (query kept). Int converters compare as integers (`/page/01` equals 1), others as the raw segment."""
+    (query kept). Int converters compare as integers (`/page/01` equals 1), others as the percent-decoded segment."""
     target, vals = rd
     conds = []
     for k, v in vals.items():
         if k in ints and isinstance(v, int) and not isinstance(v, bool):
             conds.append("params.get(%s).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok()) == Some(%d)" % (_rs(k), v))
         elif isinstance(v, str):
-            conds.append("params.get(%s) == Some(%s)" % (_rs(k), _rs(v)))
+            # Werkzeug decodes the path before converting, so compare the percent-decoded segment ('+' kept)
+            conds.append("params.get(%s).map(|t| form_decode(&t.replace('+', \"%%2B\"))).as_deref() == Some(%s)" % (_rs(k), _rs(v)))
         else:
             return tr
     loc = ("{ let loc = match req.uri().query() { Some(q) => format!(\"{}?{}\", %s, q), None => %s.to_string() }; "

@@ -15,6 +15,8 @@ post '/form' => sub { status 201; return { title => body_parameters->get('title'
 any '/anyd' => sub { return { who => request->data->{who} } };
 get qr{^/re/(\d+)$} => sub { my ($n) = splat; return { n => $n } };
 get qr{/loose/(\w+)} => sub { return "loose" };
+get qr{^/files/(.+)$} => sub { my ($p) = splat; return "file " . $p };
+get qr{^/span/(\d+)-(\w+)\.txt$} => sub { my ($a, $b) = splat; return { from => $a, tag => $b } };
 any ['get', 'post'] => '/both' => sub { 'both' };
 prefix '/v' => sub {
   get '/info' => sub { return { scope => 'v' } };

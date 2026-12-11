@@ -160,7 +160,7 @@ def render(routes: list, name: str = "ported-app", pages: list = (), src_root: s
             em = emit(mn, c, path, literal[(m, path)])
         if em:
             edefs, (tin, tout), closure, enotes = em
-            defs.extend(edefs)
+            defs.extend(d for d in edefs if d not in defs)
             note = "; ".join(enotes)
             act = "action"
             if closure.startswith("@reply "):

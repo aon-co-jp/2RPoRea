@@ -770,3 +770,25 @@ pip install .                      # 開発中 / under development
 ### 2026-12-11 文字列 defaults の復号・`(.+)`・1区間に複数の捕捉・Reaxt でヘッダーを読む / Decoded string defaults, `(.+)`, split segments, headers in Reaxt
 - 日本語: Flask の文字列 defaults は、区間を % 復号してから比べる(Werkzeug と同じ。`+` はそのまま)。`/lang/ja%20jp` は 308 で `/lang/` へ、`/lang/ja+jp` は 200。Dancer の `qr{^/files/(.+)$}` は RPoem の新しい捕捉 `*p` で受ける(RPoem dbc2584。最後の区間で1区間以上に一致し、`/` で連結)。`/files/a/b%20c.txt` は 200 `file a/b c.txt`、`/files` は 404。`qr{^/span/(\d+)-(\w+)\.txt$}` のように1区間に複数の捕捉を持つ経路は、ハンドラーの中で区間を先頭から読み取って `params` に入れ、合わなければ 404(`12-ab.txt` は 200、`12-ab.txtx`・`x-ab.txt`・`12ab.txt` は 404)。捕捉が連続する形や `[^/]+` が末尾以外にある形は曖昧なので訳さない。分けた区間は Reaxt の入力にならないので Reaxt アクションは作らない(`(.+)` は `GetFilesByP` になる)。Reaxt はリクエストのヘッダーを `Ctx::header` で読めるので、ヘッダーを読む Flask の before_request と Mojolicious の under は 501 をやめた(Flask の `DeleteApiNotesByNoteId` は `x-token` なしで 401、`t1` 付きで 204。Mojolicious の `GetVipHello` は 401 と 200)。採用しなかった案: Connect の入力にヘッダーを複写する案。Connect では呼び出し側がヘッダーをそのまま送れるので不要。pytest 175件。
 - English: Flask string defaults are compared after percent-decoding the segment, as Werkzeug does (`+` is kept): `/lang/ja%20jp` → 308 `/lang/`, `/lang/ja+jp` → 200. Dancer `qr{^/files/(.+)$}` uses RPoem's new catch-all `*p` (RPoem dbc2584: the last segment matches one or more segments, joined by `/`): `/files/a/b%20c.txt` → 200 `file a/b c.txt`, `/files` → 404. Several captures in one segment, such as `qr{^/span/(\d+)-(\w+)\.txt$}`, are parsed left to right in the handler into `params`, with 404 on mismatch (`12-ab.txt` → 200; `12-ab.txtx`, `x-ab.txt`, `12ab.txt` → 404). Adjacent captures and a non-final `[^/]+` are ambiguous and stay untranslated. A split segment has no Reaxt input, so it gets no Reaxt action; `(.+)` becomes `GetFilesByP`. Reaxt reads request headers through `Ctx::header`, so a Flask before_request or Mojolicious under that reads a header no longer answers 501: Flask `DeleteApiNotesByNoteId` → 401 without `x-token`, 204 with `t1`; Mojolicious `GetVipHello` → 401, then 200. Rejected: copying headers into the Connect input, because a Connect caller already sends headers. 175 pytest pass.
+
+### 2026-12-11 分割した区間の Reaxt 化・Mojolicious のプレースホルダー制約・Unicode の `\d` / Split segments in Reaxt, Mojolicious placeholder restrictions, Unicode `\d`
+- 日本語:
+  - 調べたこと: Dancer2 の `Route::match` は `$request->path` に正規表現を当てる。`Request::path` は PATH_INFO(PSGI で % 復号済み)を UTF-8 として文字に復号する。出典は Dancer2 main の lib/Dancer2/Core/Route.pm と Request.pm(GitHub PerlDancer/Dancer2)。Mojolicious も復号した経路で照合する。
+  - これにより、捕捉は「% 復号した値を1文字ずつ」確かめるように変えた。`\d` は Perl と同じ `\p{Nd}`。Rust の標準ライブラリには Nd だけを判定する関数がないため、Python の unicodedata(Unicode 16.0)から71区間の表を作り、`_nd` として出力に入れる。`\w` は `_`・`is_alphanumeric`・Nd の組み合わせで近似する(Perl の `\w` は結合文字も含むので、完全には一致しない)。`[^/]+` は復号後の `/` を拒む。
+  - 実測(Dancer、RPoem 側): `/re/%D9%A5`(٥)は 200、`/re/%C2%BD`(½)は 404。`/span/١٢-é.txt` は 200、`/span/12-a%25b.txt` は 404。
+  - 1区間を分けた経路は、捕捉ごとの String 入力として Reaxt 化した(`GetSpanByG2` の入力 `{a, b}`、各入力は文字の種類で検査)。`{"a":"١٢","b":"é"}` は 200、`{"a":"x"}` は 404。
+  - Mojolicious のプレースホルダー制約 `get '/num/:id' => [id => qr/\d+/]` と `[kind => ['csv','json']]` を訳した。合わなければ 404(Mojolicious ではその経路が一致しないため)。
+  - 実測(Mojolicious): RPoem 側は `/num/7` と `/num/۷` が 200、`/num/x` と `/fmt/xml` が 404。Reaxt 側は `GetNumById` と `GetFmtByKind` が 200 または 404。
+  - 訳さないもの(MIGRATION.md に載せる): 上記以外の qr、または修飾子付きの qr。
+  - 採用しなかった案: `char::is_numeric` を使う案。No/Nl(½ など)まで受け入れてしまうため。
+  - pytest は176件。
+- English:
+  - Finding: Dancer2 `Route::match` runs the regex on `$request->path`, and `Request::path` decodes PATH_INFO (already percent-decoded under PSGI) from UTF-8 to characters. Sources: lib/Dancer2/Core/Route.pm and Request.pm on Dancer2 main (GitHub PerlDancer/Dancer2). Mojolicious also matches on the decoded path.
+  - So a capture is now checked per character on the percent-decoded value. `\d` is `\p{Nd}`, as in Perl. Rust std has no Nd-only test, so a 71-range table built from Python's unicodedata (Unicode 16.0) is emitted as `_nd`. `\w` is approximated by `_`, `is_alphanumeric` and Nd (Perl's `\w` also covers marks, so the match is not exact). `[^/]+` rejects a decoded `/`.
+  - Measured on the Dancer RPoem output: `/re/%D9%A5` (٥) → 200, `/re/%C2%BD` (½) → 404; `/span/١٢-é.txt` → 200, `/span/12-a%25b.txt` → 404.
+  - Split segments are now Reaxt actions with one String input per capture (`GetSpanByG2` takes `{a, b}`, each input checked for its class): `{"a":"١٢","b":"é"}` → 200, `{"a":"x"}` → 404.
+  - Translated Mojolicious placeholder restrictions `get '/num/:id' => [id => qr/\d+/]` and `[kind => ['csv','json']]`. A mismatch answers 404, because in Mojolicious the route then does not match.
+  - Measured on Mojolicious: RPoem `/num/7` and `/num/۷` → 200, `/num/x` and `/fmt/xml` → 404; Reaxt `GetNumById` and `GetFmtByKind` → 200 or 404.
+  - Not translated (listed in MIGRATION.md): any other qr, or a qr with modifiers.
+  - Rejected: `char::is_numeric`, because it also accepts No/Nl characters such as ½.
+  - 176 pytest pass.

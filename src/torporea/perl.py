@@ -24,7 +24,7 @@ import re
 from . import rsemit
 from .php import _balanced, render_main
 
-_ROUTE = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?(?:\[([^\]]*)\]\s*(?:,|=>)\s*)?(['\"])(.*?)\3\s*(?:,|=>)\s*sub\s*(?:\([^)]*\)\s*)?\{", re.M)
+_ROUTE = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?(?:\[([^\]]*)\]\s*(?:,|=>)\s*)?(['\"])(.*?)\3\s*(?:,|=>)\s*(?:\[((?:[^\[\]]|\[[^\]]*\])*)\]\s*(?:,|=>)\s*)?sub\s*(?:\([^)]*\)\s*)?\{", re.M)
 
 
 class _Unsupported(Exception):
@@ -427,7 +427,36 @@ def _join(prefix, path):
 _QR_ROUTE = re.compile(r"^\s*(?:(?:get|post|put|del|delete|patch|any)\s*(?:\(\s*)?qr\s*[{/(!#|\[][^\n]*)", re.M)
 _QR_FULL = re.compile(r"^\s*(get|post|put|del|delete|patch|any)\s*(?:\(\s*)?qr\s*\{([^}\n]*)\}\s*(?:,|=>)\s*sub\b[^{]*\{", re.M)
 _QR_SEG = {r"(\d+)": "digits", r"(\w+)": "word", r"([^/]+)": "any"}
-_QR_CHECK = {"digits": "b.is_ascii_digit()", "word": "b.is_ascii_alphanumeric() || b == b'_'", "any": "true"}
+# Perl matches route regexes against the decoded path (Dancer2 Request::path, Mojo::Path::to_route) with Unicode
+# rules: \d is \p{Nd}, so a capture is checked per character on the percent-decoded value.
+_QR_CHECK = {"digits": "_nd(c)", "word": "(c == '_' || c.is_alphanumeric() || _nd(c))", "any": "c != '/'", "rest": "c != '\\n'"}
+
+
+def _nd_ranges():
+    import unicodedata
+    r, s, e = [], None, None
+    for c in range(0x110000):
+        if unicodedata.category(chr(c)) == "Nd":
+            if s is not None and c == e + 1:
+                e = c
+            else:
+                if s is not None:
+                    r.append((s, e))
+                s = e = c
+    r.append((s, e))
+    return r
+
+
+# \p{Nd} (decimal digits) as ranges from Python's unicodedata; Rust std has no Nd-only test
+ND_FN = ("fn _nd(c: char) -> bool { const R: &[(u32, u32)] = &[%s]; let x = c as u32; R.iter().any(|&(a, b)| a <= x && x <= b) }"
+         % ", ".join("(0x%X, 0x%X)" % x for x in _nd_ranges()))
+
+
+def check_code(name, kind):
+    """RPoem: 404 unless the decoded capture is non-empty and every character is in the class."""
+    return ("if !{ let v = form_decode(&params.get(\"%s\").unwrap_or(\"\").replace('+', \"%%2B\")); !v.is_empty() && v.chars().all(|c| %s) } "
+            "{ return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\"); }"
+            % (name, _QR_CHECK[kind]))
 
 
 def _qr_route(t, start, rel, ser, out):
@@ -534,22 +563,22 @@ def _qr_route(t, start, rel, ser, out):
     _LAST[0] = None
     tr = translate(body, caps, ser)
     node = _LAST[0] if tr is not None else None
-    checks = " ".join("if !{ let v = params.get(%s).unwrap_or(\"\"); !v.is_empty() && v.bytes().all(|b| %s) } "
-                      "{ return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\"); }"
-                      % ('"%s"' % c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k not in ("any", "rest") and c not in mixed)
+    checks = " ".join(check_code(c, k) for c, k in zip(caps, kinds) if k != "any" and c not in mixed)
+    checks = " ".join([checks] + [check_code(c, "any") for c, k in zip(caps, kinds) if k == "any" and c not in mixed]).strip()
     nf = "return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\");"
     split = []
     for it in items:
         if it[0] != "mixed":
             continue
-        code = ["let seg = params.get(\"%s\").unwrap_or(\"\").to_string(); let mut rest = seg.as_str();" % it[1]]
+        # decode the segment, read it left to right; store each piece with '%' re-escaped (the handler decodes again)
+        code = ["let seg = form_decode(&params.get(\"%s\").unwrap_or(\"\").replace('+', \"%%2B\")); let mut rest = seg.as_str();" % it[1]]
         for x in it[2]:
             if x[0] == "lit":
-                code.append("if !rest.starts_with(%s) { %s } rest = &rest[%d..];" % (rsemit.rs(x[1]), nf, len(x[1])))
+                code.append("if !rest.starts_with(%s) { %s } rest = &rest[%d..];" % (rsemit.rs(x[1]), nf, len(x[1].encode())))
             elif x[1] == "any":
-                code.append("if rest.is_empty() { %s } params.0.insert(\"%s\".to_string(), rest.to_string()); rest = \"\";" % (nf, x[2]))
+                code.append("if rest.is_empty() || rest.contains('/') { %s } params.0.insert(\"%s\".to_string(), rest.replace('%%', \"%%25\")); rest = \"\";" % (nf, x[2]))
             else:
-                code.append("let n = rest.bytes().take_while(|&b| %s).count(); if n == 0 { %s } params.0.insert(\"%s\".to_string(), rest[..n].to_string()); rest = &rest[n..];"
+                code.append("let n: usize = rest.chars().take_while(|&c| %s).map(|c| c.len_utf8()).sum(); if n == 0 { %s } params.0.insert(\"%s\".to_string(), rest[..n].replace('%%', \"%%25\")); rest = &rest[n..];"
                             % (_QR_CHECK[x[1]], nf, x[2]))
         code.append("if !rest.is_empty() { %s }" % nf)
         split.append("{ " + " ".join(code) + " }")
@@ -562,20 +591,56 @@ def _qr_route(t, start, rel, ser, out):
             t2 = rsemit.response("tree", n, 200, (), "input", "")
         if t2 is not None and checks:
             t2 = ("raw", checks + " " + t2[1], t2[2])
-        if n is not None and not mixed:  # Reaxt: one input per capture; a split segment has no input field
+        if n is not None:
             NODES[(mm, path, rel)] = n
-            CHECKS[(mm, path, rel)] = [(c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k not in ("any", "rest")]
+            # Reaxt: one String input per capture (a split segment's pieces too), each checked for its class
+            CHECKS[(mm, path, rel)] = [(c, _QR_CHECK[k]) for c, k in zip(caps, kinds)]
+            if mixed:
+                FIELDS[(mm, path, rel)] = list(caps)
         out.append((mm, path, caps, t2, rel))
     return True
 
 
-CHECKS = {}  # (METHOD, path, file) -> [(capture, byte test)] for Reaxt actions of regex routes
+FIELDS = {}  # (METHOD, path, file) -> Reaxt input names when they differ from the path placeholders
+def _restrictions(src, params, t):
+    """Mojolicious `get '/n/:id' => [id => qr/\\d+/] => sub ...`: the placeholder must match the restriction
+    (anchored, on the decoded path, Unicode rules); otherwise the route does not match -> 404.
+    Supported: qr/\\d+/, qr/\\w+/, qr/[^\\/]+/ and a list of literals. Returns [(name, char test, RPoem code)] or None."""
+    if not re.search(r"^\s*use\s+Mojolicious::Lite\b", t, re.M):
+        return None
+    out = []
+    for mm in re.finditer(r"(\w+)\s*=>\s*(qr\s*([/{!|#])(.*?)(?:/|\}|!|\||#)\w*|\[[^\]]*\]|qw\s*[(\[{/][^)\]}/]*[)\]}/])", src):
+        name, v = mm.group(1), mm.group(2)
+        if name not in params:
+            return None
+        if v.startswith("qr"):
+            rx = mm.group(4)
+            kind = {r"\d+": "digits", r"\w+": "word", r"[^/]+": "any", r"[^\/]+": "any"}.get(rx)
+            if kind is None or re.search(r"qr\s*.(?:.*?).\w+$", v) and not v.endswith(("/", "}", "!", "|", "#")):
+                return None
+            out.append((name, _QR_CHECK[kind], check_code(name, kind)))
+        else:
+            words = re.findall(r"'([^']*)'|\"([^\"$@]*)\"|(\w[\w.-]*)", re.sub(r"^qw\s*.|^\[|.$", "", v) if v.startswith("qw") else v[1:-1])
+            lits = [a or b or c for a, b, c in words]
+            if not lits:
+                return None
+            test = "matches!(v.as_str(), %s)" % " | ".join(rsemit.rs(x) for x in lits)
+            code = ("if !{ let v = form_decode(&params.get(\"%s\").unwrap_or(\"\").replace('+', \"%%2B\")); %s } "
+                    "{ return hyper_compat::text_response(StatusCode::NOT_FOUND, \"text/plain; charset=utf-8\", \"Not Found\"); }" % (name, test))
+            out.append((name, "LIT:" + test, code))
+    if len(out) != len(re.findall(r"=>", src)):
+        return None
+    return out
+
+
+CHECKS = {}  # (METHOD, path, file) -> [(capture, char test)] for Reaxt actions of regex routes
 MISSING = []  # routes found but not served (no fixed path), for MIGRATION.md
 
 
 def routes(root: str) -> list:
     MISSING.clear()
     CHECKS.clear()
+    FIELDS.clear()
     out = []
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x not in ("local", "blib", ".git", "node_modules")]
@@ -610,6 +675,13 @@ def routes(root: str) -> list:
                 path = re.sub(r"<(\w+)>", r":\1", _join(pre, m.group(4)))
                 path = re.sub(r"[:*](\w+)", r":\1", path)
                 params = re.findall(r":(\w+)", path)
+                rchecks = []
+                if m.group(5) is not None:
+                    rchecks = _restrictions(m.group(5), params, t)
+                    if rchecks is None:
+                        MISSING.append("`%s` (%s, line %d): placeholder restriction not translated; not served by the converted server"
+                                       % (re.sub(r"\s+", " ", m.group(0).strip())[:80], rel, t.count("\n", 0, m.start()) + 1))
+                        continue
                 e = _balanced(t, m.end() - 1)
                 _LAST[0] = None
                 body = t[m.end():e - 1] if e else ""
@@ -642,8 +714,12 @@ def routes(root: str) -> list:
                         # Dancer2 deserializes the body only for these methods (also under `any`): invalid JSON -> 500
                         n = ("dguard", n)
                         t2 = rsemit.response("tree", n, 200, (), "input", "")
+                    if t2 is not None and rchecks:
+                        t2 = ("raw", " ".join(code for _, _, code in rchecks) + " " + t2[1], t2[2])
                     if n is not None:
                         NODES[(mm, path, rel)] = n
+                        if rchecks:
+                            CHECKS[(mm, path, rel)] = [(c, rc) for c, rc, _ in rchecks]
                     out.append((mm, path, params, t2, rel))
     return out
 
@@ -658,6 +734,8 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
                 'open-runo-poem-compat-macro = { path = "%s/crates/open-runo-poem-compat-macro" }\n'
                 'getrandom = "0.2"\nhttp-body-util = "0.1"\nserde_json = "1"\ntokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }\n' % (rp, rp))
     main = render_main(rts, laravel=False).replace("PHP(Laravel)", "Perl(Mojolicious/Dancer)").replace("(Laravel)", "(Perl)").replace("unwrap_or(3002)", "unwrap_or(3003)")
+    if "_nd(c)" in main:
+        main += "\n" + ND_FN + "\n"
     with open(os.path.join(out, "src", "main.rs"), "w", encoding="utf-8", newline="\n") as f:
         f.write(main)
     done = sum(1 for r in rts if r[3] is not None)

@@ -273,9 +273,9 @@ def _err_msg(leaf):
     raise _No("dynamic error body")
 
 
-def emit_tree(mn, path, node, ints, none_text, checks=()):
+def emit_tree(mn, path, node, ints, none_text, checks=(), fields=None):
     """(defs, (tin, tout), closure, notes) or None."""
-    params = re.findall(r"[:*](\w+)", path)
+    params = list(fields) if fields else re.findall(r"[:*](\w+)", path)
     g = _Gen(mn, params, ints, none_text)
     try:
         for p in params:
@@ -332,9 +332,14 @@ def emit_tree(mn, path, node, ints, none_text, checks=()):
             "let p_%s: i64 = if !i.%s.is_empty() && i.%s.bytes().all(|b| b.is_ascii_digit()) { match i.%s.parse() { Ok(x) => x, Err(_) => return Err(reaxt::backend::Denied::new(404, \"Not Found\")) } } else { return Err(reaxt::backend::Denied::new(404, \"Not Found\")) }; " % (n, n, n, n)
             for n in ints)
         # Dancer regex captures: a value outside the capture's class answers 404 (the input stays a String)
+        # inputs are characters already (no percent-decoding); a list restriction is a membership test
         pre += "".join(
-            "if !(!i.%s.is_empty() && i.%s.bytes().all(|b| %s)) { return Err(reaxt::backend::Denied::new(404, \"Not Found\")); } "
+            ("if !{ let v = &i.%s; %s } { return Err(reaxt::backend::Denied::new(404, \"Not Found\")); } " % (n, cond[4:].replace("v.as_str()", "v.as_str()")))
+            if cond.startswith("LIT:") else
+            "if !(!i.%s.is_empty() && i.%s.chars().all(|c| %s)) { return Err(reaxt::backend::Denied::new(404, \"Not Found\")); } "
             % (n, n, cond) for n, cond in checks)
+        if "_nd(c)" in pre:
+            g.defs.append("    " + perl.ND_FN)
     except _No:
         return None
     fields = ["%s: String" % p for p in params] + ["%s: Option<String>" % q for q in g.query] \
@@ -355,11 +360,11 @@ def emit_tree(mn, path, node, ints, none_text, checks=()):
 class Emit:
     """Called by reaxt_gen.render in place of express_gen.emit."""
 
-    def __init__(self, node, ints, none_text, checks=()):
-        self.node, self.ints, self.none_text, self.checks = node, ints, none_text, checks
+    def __init__(self, node, ints, none_text, checks=(), fields=None):
+        self.node, self.ints, self.none_text, self.checks, self.fields = node, ints, none_text, checks, fields
 
     def __call__(self, mn, const, path):
-        return emit_tree(mn, path, self.node, self.ints, self.none_text, self.checks)
+        return emit_tree(mn, path, self.node, self.ints, self.none_text, self.checks, self.fields)
 
 
 def collect(root: str):
@@ -374,5 +379,5 @@ def collect(root: str):
         routes.append(("perl", m, path, rel))
         node = perl.NODES.get((m, path, rel))
         if node is not None and tr is not None:
-            lit[(m, path)] = Emit(node, (), "", perl.CHECKS.get((m, path, rel), ()))
+            lit[(m, path)] = Emit(node, (), "", perl.CHECKS.get((m, path, rel), ()), perl.FIELDS.get((m, path, rel)))
     return routes, lit

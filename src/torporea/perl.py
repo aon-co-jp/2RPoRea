@@ -463,6 +463,14 @@ def _qr_route(t, start, rel, ser, out):
         if len(names) > len(caps) or any(not re.fullmatch(r"\$\w+", x) for x in names):
             return False
         body = body[:sm.start()] + body[sm.end():]
+        # name each capture after its splat variable when that is a fresh, unique name
+        ren = {}
+        for i, nm in enumerate(names):
+            v = nm[1:]
+            if v not in ren.values() and v not in caps and re.fullmatch(r"[a-z]\w*", v):
+                ren[caps[i]] = v
+        caps = [ren.get(c, c) for c in caps]
+        path = "/" + "/".join(":" + ren.get(x[1:], x[1:]) if x.startswith(":") else x for x in path[1:].split("/"))
         for nm, cp in zip(names, caps):
             body = re.sub(re.escape(nm) + r"\b(?!\s*=)", "route_parameters->get('%s')" % cp, body)
     meth = {"del": "DELETE", "delete": "DELETE", "any": "ANY"}.get(m.group(1), m.group(1).upper())
@@ -479,16 +487,20 @@ def _qr_route(t, start, rel, ser, out):
             t2 = rsemit.response("tree", n, 200, (), "input", "")
         if t2 is not None and checks:
             t2 = ("raw", checks + " " + t2[1], t2[2])
-        # not added to NODES: Reaxt inputs cannot carry the capture class check
+        if n is not None:
+            NODES[(mm, path, rel)] = n
+            CHECKS[(mm, path, rel)] = [(c, _QR_CHECK[k]) for c, k in zip(caps, kinds) if k != "any"]
         out.append((mm, path, caps, t2, rel))
     return True
 
 
+CHECKS = {}  # (METHOD, path, file) -> [(capture, byte test)] for Reaxt actions of regex routes
 MISSING = []  # routes found but not served (no fixed path), for MIGRATION.md
 
 
 def routes(root: str) -> list:
     MISSING.clear()
+    CHECKS.clear()
     out = []
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x not in ("local", "blib", ".git", "node_modules")]

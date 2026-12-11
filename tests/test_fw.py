@@ -327,8 +327,8 @@ def test_dancer_method_list_and_regex_listed():
     r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
     assert ("GET", "/both") in r and ("POST", "/both") in r and ("PUT", "/both") not in r
     # anchored simple regex: served with a placeholder; unanchored: listed only
-    assert ("GET", "/re/:_s1") in r and r[("GET", "/re/:_s1")][3] is not None
-    assert "is_ascii_digit" in r[("GET", "/re/:_s1")][3][1]
+    assert ("GET", "/re/:n") in r and r[("GET", "/re/:n")][3] is not None
+    assert "is_ascii_digit" in r[("GET", "/re/:n")][3][1]
     assert any("loose" in m and "regex route" in m for m in perl.MISSING)
     assert not any("/re/" in m for m in perl.MISSING)
 
@@ -345,3 +345,13 @@ def test_flask_defaults_and_trailing_slash_308():
     assert "strict_slashes(true)" in main
     assert '/// GET /users <-' in main and '/// GET /dir <-' in main and "PERMANENT_REDIRECT" in main
     assert '/// GET /slash <-' in main  # strict_slashes=False: bare form served by the view itself
+
+
+def test_flask_defaults_redirect_and_dancer_regex_reaxt():
+    rts = {(x[0], x[1]): x for x in pyweb.routes(os.path.join(EX, "flask"))}
+    code = rts[("GET", "/users/page/:page")][3][1]
+    assert "PERMANENT_REDIRECT" in code and '"/users/"' in code and "Some(1)" in code
+    from torporea import reaxt_bridge
+    _, lit = reaxt_bridge.collect(os.path.join(EX, "dancer"))
+    e = lit[("GET", "/re/:n")]
+    assert e.checks and e.checks[0][0] == "n"

@@ -28,7 +28,8 @@ from .php import render_main
 _METHODS = ("get", "post", "put", "patch", "delete")
 NOT_PORTED = []  # notes for MIGRATION.md: code that does not change responses and is not ported
 EXC_BASES = {}  # project exception class -> its (single) base class name
-NOT_FOUND = [None]  # Flask app-level 404 handler as a response tree (None: none / not translatable)
+NOT_FOUND = [None]
+ENDPOINTS = {}  # Flask url_for endpoint -> path, for routes without placeholders  # Flask app-level 404 handler as a response tree (None: none / not translatable)
 TREES = {}  # (METHOD, path, file) -> (response tree, int params), filled by routes() for reaxt_bridge
 
 
@@ -162,6 +163,18 @@ class _Fn:
             if isinstance(dflt, ast.Constant) and isinstance(dflt.value, str):
                 return ("str", [("form", (key, dflt.value))])
             raise _No("form default")
+        if self.fw == "bottle" and isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
+                and f.value.attr == "params" and _is_request(f.value.value):
+            # Bottle request.params: query then form values; get() returns the last one, so the form wins
+            key = self._key(e)
+            if e.keywords or len(e.args) > 2:
+                raise _No("params kwargs")
+            if len(e.args) == 1:
+                return ("qopt", ("params", key))
+            d = e.args[1]
+            if isinstance(d, ast.Constant) and isinstance(d.value, str):
+                return ("str", [("query", (("params", key), d.value))])
+            raise _No("params default")
         if isinstance(f, ast.Attribute) and f.attr == "get" and isinstance(f.value, ast.Attribute) \
                 and f.value.attr in ("args", "query") and _is_request(f.value.value):
             if not e.args or not isinstance(e.args[0], ast.Constant) or not isinstance(e.args[0].value, str):
@@ -312,6 +325,10 @@ class _Fn:
                 and 1 <= len(r.args) <= 3 and not r.keywords:
             # Flask make_response(body[, status][, headers]) answers like the tuple form
             r = r.args[0] if len(r.args) == 1 else ast.Tuple(elts=list(r.args), ctx=ast.Load())
+        if self.fw == "flask" and isinstance(r, ast.Call) and isinstance(r.func, ast.Name) and r.func.id == "redirect":
+            return self.redirect(r)
+        if self.fw == "flask" and isinstance(r, ast.Call) and isinstance(r.func, ast.Name) and r.func.id == "Response":
+            return self.response_obj(r)
         status, headers = 200, []
         if isinstance(r, ast.Tuple):
             if not 2 <= len(r.elts) <= 3:
@@ -341,6 +358,59 @@ class _Fn:
         if v[0] in ("qopt", "bval", "hopt"):
             raise _No("may return None")
         raise _No("non-str return")  # Flask raises TypeError for int returns
+
+    def redirect(self, c):
+        """Flask redirect('/path' | url_for('endpoint')[, code]): Location only (Werkzeug's HTML body is not copied)."""
+        if not 1 <= len(c.args) <= 2 or c.keywords:
+            raise _No("redirect")
+        a = c.args[0]
+        if isinstance(a, ast.Call) and isinstance(a.func, ast.Name) and a.func.id == "url_for" and len(a.args) == 1 \
+                and not a.keywords and isinstance(a.args[0], ast.Constant) and a.args[0].value in ENDPOINTS:
+            url = ENDPOINTS[a.args[0].value]
+        elif isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value.startswith("/") and not a.value.startswith("//"):
+            url = a.value
+        else:
+            raise _No("redirect target")
+        code = 302
+        if len(c.args) == 2:
+            k = c.args[1]
+            if not (isinstance(k, ast.Constant) and k.value in (301, 302, 303, 307, 308)):
+                raise _No("redirect code")
+            code = k.value
+        if re.search(r"[\r\n\s]", url):
+            raise _No("redirect target")
+        return ("text", [], code, [("Location", url)])
+
+    def response_obj(self, c):
+        """Flask Response(str[, status][, mimetype=|content_type=][, status=]); text/* mimetypes get charset=utf-8."""
+        if not 1 <= len(c.args) <= 2:
+            raise _No("Response")
+        kw = {k.arg: k.value for k in c.keywords}
+        st = c.args[1] if len(c.args) == 2 else kw.pop("status", None)
+        status = 200
+        if st is not None:
+            if not (isinstance(st, ast.Constant) and type(st.value) is int and 100 <= st.value <= 599):
+                raise _No("status")
+            status = st.value
+        ct = None
+        if "mimetype" in kw:
+            m = kw.pop("mimetype")
+            if not (isinstance(m, ast.Constant) and isinstance(m.value, str)):
+                raise _No("mimetype")
+            ct = m.value + ("; charset=utf-8" if m.value.startswith("text/") else "")
+        elif "content_type" in kw:
+            m = kw.pop("content_type")
+            if not (isinstance(m, ast.Constant) and isinstance(m.value, str)):
+                raise _No("content_type")
+            ct = m.value
+        if kw or (ct is not None and not re.fullmatch(r"[\w.+-]+/[\w.+-]+(; ?charset=[\w-]+)?", ct)):
+            raise _No("Response arguments")
+        v = self.val(c.args[0])
+        if not self.is_str(v) or v[0] in ("qopt", "bval", "hopt"):
+            raise _No("Response body")
+        if ct is None:
+            return ("text", self.parts(v), status, [])
+        return ("mime", (ct, self.parts(v)), status, [])
 
     def order(self, v):
         """Flask's JSON provider sorts keys; Bottle (json.dumps) keeps source order."""
@@ -817,6 +887,30 @@ def routes(root: str) -> list:
             NOT_FOUND[0] = _with_headers(nf, hs) if hs else nf
         except _No:
             NOT_FOUND[0] = None
+    ENDPOINTS.clear()
+    bp_label = {}
+    for _, fw, tree in files:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) \
+                    and isinstance(node.value, ast.Call) and _fname(node.value) == "Blueprint" and node.value.args \
+                    and isinstance(node.value.args[0], ast.Constant) and isinstance(node.value.args[0].value, str):
+                bp_label[node.targets[0].id] = node.value.args[0].value
+    for _, fw, tree in files:
+        if fw != "flask":
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in node.decorator_list:
+                    owner = d.func.value.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
+                    fake = type("F", (), {"decorator_list": [d]})
+                    for _m, path in _decorated(fake, fw):
+                        full = _join(prefix.get(owner, ""), path)
+                        if "<" in full:
+                            continue
+                        ep = node.name
+                        if owner in bp_names:  # nested blueprints: outer.inner.view
+                            ep = ".".join(bp_label.get(b, b) for b in reversed(chain(owner))) + "." + ep
+                        ENDPOINTS.setdefault(ep, full)
     out = []
     funcs = {rel: {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))} for rel, _, tree in files}
     for rel, fw, tree in files:
@@ -828,6 +922,17 @@ def routes(root: str) -> list:
                     for methods, path in _decorated(fake, fw):
                         extra = plugin_hooks(owner, d) if fw == "bottle" else []
                         _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner) + extra, errors_for(owner))
+            if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) in ("route",) + _METHODS:
+                # Bottle app.route('/p', 'GET', view) / app.get('/p', callback=view): a route without a decorator
+                cb = next((k.value for k in node.keywords if k.arg == "callback"), None)
+                if cb is None and _fname(node) == "route" and len(node.args) > 2:
+                    cb = node.args[2]
+                if isinstance(cb, ast.Name) and cb.id in funcs.get(rel, {}):
+                    owner = node.func.value.id if isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name) else None
+                    fake = type("F", (), {"decorator_list": [node]})
+                    for methods, path in _decorated(fake, fw):
+                        _translate(funcs[rel][cb.id], methods, _join(prefix.get(owner, ""), path), fw, rel, out,
+                                   hooks_for(owner) + plugin_hooks(owner, node), errors_for(owner))
             if isinstance(node, ast.Call) and _fname(node) == "add_url_rule" and node.args                     and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                 vf = next((k.value for k in node.keywords if k.arg == "view_func"), node.args[2] if len(node.args) > 2 else None)
                 cls = vf.func.value.id if isinstance(vf, ast.Call) and isinstance(vf.func, ast.Attribute) and vf.func.attr == "as_view" and isinstance(vf.func.value, ast.Name) else None
@@ -847,6 +952,8 @@ def routes(root: str) -> list:
                     else:
                         continue
                     _translate(funcs[rel][vf.id], methods, _join(prefix.get(owner, ""), node.args[0].value), fw, rel, out, hooks_for(owner), errors_for(owner))
+    # Werkzeug answers the bare form of a rule ending in '/' with 308 (and strict_slashes=False serves both);
+    # RPoem's router already treats '/p' and '/p/' as the same path, so both forms are served (no 308)
     return out
 
 

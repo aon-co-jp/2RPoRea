@@ -104,6 +104,9 @@ def write_migration(out: str, steps: list, results: dict) -> str:
     if results.get("_untranslated"):
         lines += ["", "## Routes answering 501 (not translated; port by hand)", ""]
         lines += ["- `%s %s` (%s, %s)%s" % (m, p, fw, f, (": " + why) if why else "") for fw, m, p, f, why in results["_untranslated"]]
+    if results.get("_missing"):
+        lines += ["", "## Routes not served (no fixed path; port by hand)", ""]
+        lines += ["- %s" % x for x in results["_missing"]]
     if results.get("_not_ported"):
         lines += ["", "## Not ported (no effect on responses; port by hand)", ""]
         lines += ["- %s" % x for x in results["_not_ported"]]
@@ -135,6 +138,7 @@ def run(src: str, out: str, rpoem_path: str = "../RPoem", dry_run: bool = False,
                 r = lang_write(src, s.out, rpoem_path)
                 results.setdefault("_untranslated", []).extend((s.framework,) + u for u in r.get("untranslated", []))
                 results.setdefault("_not_ported", []).extend(r.get("not_ported", []))
+                results.setdefault("_missing", []).extend(r.get("missing", []))
                 s.note = "%(routes)d routes, %(translated)d translated, %(todo)d TODO (501), PATCH routes: %(patch)d" % r
                 results[s.framework] = 0
                 continue

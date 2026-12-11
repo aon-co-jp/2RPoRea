@@ -47,6 +47,8 @@ class _Gen:
         return n
 
     def q(self, n):
+        if isinstance(n, tuple):  # Bottle request.params: query and form arrive as one Connect input field
+            n = n[1]
         n = self._field(n)
         if n in self.params:
             raise _No("query name clashes with a path parameter")

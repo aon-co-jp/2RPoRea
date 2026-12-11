@@ -52,6 +52,10 @@ class Emitter:
         return "%s.map(|v| match v { serde_json::Value::String(t) => t, o => o.to_string() })" % opt
 
     def _q(self, n):
+        if isinstance(n, tuple):  # ("params", k): Bottle request.params, the form value wins over the query
+            k = n[1]
+            self.uses_q = True
+            return "%s.and_then(|v| match v { serde_json::Value::String(t) => Some(t), _ => None }).or_else(|| q.get(%s).cloned())" % (self._b("form", k), rs(k))
         self.uses_q = True
         if self.src == "input":
             return "input.get(%s).map(|v| match v { serde_json::Value::String(t) => t.clone(), serde_json::Value::Null => String::new(), o => o.to_string() })" % rs(n)
@@ -182,6 +186,8 @@ def _leaf(e, kind, v, status, headers):
         body = "hyper_compat::html_response(StatusCode::from_u16(%d).unwrap(), %s)" % (status, e.string(v))
     elif kind == "json":
         body = "hyper_compat::json_response(StatusCode::from_u16(%d).unwrap(), &%s)" % (status, e.value(v))
+    elif kind == "mime":
+        body = "hyper_compat::text_response(StatusCode::from_u16(%d).unwrap(), %s, %s)" % (status, rs(v[0]), e.string(v[1]))
     else:
         body = "hyper_compat::text_response(StatusCode::from_u16(%d).unwrap(), \"text/plain; charset=utf-8\", %s)" % (status, rs(v))
     if headers:

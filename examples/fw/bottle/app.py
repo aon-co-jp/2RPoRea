@@ -144,3 +144,16 @@ def stamped():
 @app.get("/unstamped", apply=[StampPlugin()], skip=["stamp"])
 def unstamped():
     return "plain"
+
+
+@app.route("/param", method=["GET", "POST"])
+def param():
+    return "p=" + request.params.get("p", "none")
+
+
+def ping_view():
+    return "pong"
+
+
+app.route("/ping2", "GET", ping_view)
+app.post("/ping3", callback=ping_view)

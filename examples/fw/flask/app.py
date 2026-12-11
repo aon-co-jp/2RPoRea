@@ -1,4 +1,4 @@
-from flask import Flask, abort, jsonify, request
+from flask import Flask, Response, abort, jsonify, redirect, request, url_for
 
 app = Flask(__name__)
 
@@ -149,3 +149,38 @@ def close_db(exc):
 def stamp(resp):
     resp.headers["X-App"] = "flask-sample"
     return resp
+
+
+@app.get("/home")
+def home():
+    return redirect(url_for("status"))
+
+
+@app.get("/legacy")
+def legacy():
+    return redirect("/home", 301)
+
+
+@app.get("/to-report")
+def to_report():
+    return redirect(url_for("admin.reports.daily"))
+
+
+@app.get("/plain")
+def plain():
+    return Response("just text", mimetype="text/plain")
+
+
+@app.get("/csv")
+def csv():
+    return Response("a,b\n1,2\n", 201, content_type="text/csv; charset=utf-8")
+
+
+@app.get("/slash/", strict_slashes=False)
+def slash():
+    return "slash"
+
+
+@app.get("/dir/")
+def directory():
+    return "dir"

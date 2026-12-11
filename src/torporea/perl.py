@@ -137,6 +137,8 @@ class _P:
                 parts.append(("query", (v, "")))
             elif k == "var" and v[1:] in self.env:
                 parts.extend(self.env[v[1:]])
+            elif k == "word" and v == "undef":
+                parts.append(("lit", ""))  # undef joins as ""
             else:
                 raise _Unsupported(str(v))
             if self.peek()[1] != ".":
@@ -256,7 +258,7 @@ _HDR = re.compile(r"""\$\w+->req->headers->header\(\s*['"]([A-Za-z0-9-]+)['"]\s*
 
 
 def _gate_cond(s, params):
-    """`A eq 'lit'` / `A ne 'lit'` with A a param or request header (undef never equals a string)."""
+    """`A eq 'lit'` / `A ne 'lit'` with A a param or request header (undef compares as "", as in Perl)."""
     m = re.fullmatch(r"(.+?)\s+(eq|ne)\s+('(?:[^'\\])*'|\"(?:[^\"\\$@])*\")", s.strip(), re.S)
     if not m:
         return None
@@ -269,7 +271,7 @@ def _gate_cond(s, params):
         v = p.literal()
         if not p.done() or v[0] != "qopt":
             return None
-    return (m.group(2), v, lit)
+    return (m.group(2), v, lit, "perl")
 
 
 def _gate(body, params, route):
@@ -453,6 +455,9 @@ def routes(root: str) -> list:
                     else:
                         gated, stash = sv
                         body = _use_stash(body, stash)
+                # Mojolicious: a stash key that is neither a placeholder nor set by a gate is undef
+                body = re.sub(r"""\$\w+->stash\(\s*['"](\w+)['"]\s*\)""",
+                              lambda mm: mm.group(0) if mm.group(1) in params else "undef", body)
                 # an `under` with a callback is a gate (auth etc.); routes behind it are not translated
                 tr = translate(body, params, ser) if e and gated is not True else None
                 node = _LAST[0] if tr is not None else None

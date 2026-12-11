@@ -163,6 +163,9 @@ def _cond(e, c):
         if v[0] != "int":
             raise ValueError("int compare")
         expr = "(%s == %di64)" % (e.int_(v[1]), lit)
+    elif v[0] in ("qopt", "hopt") and len(c) > 3 and c[3] == "perl":
+        # Perl `eq` / `ne`: undef compares as the empty string
+        expr = "(%s.as_deref().unwrap_or(\"\") == %s)" % (e._q(v[1]) if v[0] == "qopt" else e._h(v[1]), rs(lit))
     elif v[0] == "qopt":
         expr = "(%s.as_deref() == Some(%s))" % (e._q(v[1]), rs(lit))
     elif v[0] == "hopt":

@@ -295,3 +295,16 @@ def test_gate_stash_on_placeholder_is_501(tmp_path):
     (tmp_path / "a.pl").write_text("use Mojolicious::Lite;\ngroup {\n  under '/g' => sub ($c) { $c->stash(id => 'x'); return 1; };\n"
                                    "  get '/:id' => sub ($c) { $c->render(text => $c->stash('id')) };\n};\napp->start;\n")
     assert perl.routes(str(tmp_path))[0][3] is None
+
+
+def test_flask_nested_blueprint_add_url_rule_make_response():
+    r = {x[1]: x for x in pyweb.routes(os.path.join(EX, "flask"))}
+    d = str(r["/admin/reports/daily"][3])
+    assert "x-role" in d and "x-report" in d  # parent blueprint's hook, make_response headers
+    assert r["/admin/health"][3] is not None
+
+
+def test_mojo_unset_stash_and_blank_compare():
+    r = {x[1]: x for x in perl.routes(os.path.join(EX, "mojolicious"))}
+    assert 'unwrap_or("")' in str(r["/blank/x"][3]).replace('\\"', '"')
+    assert "nick" not in str(r["/me/who"][3])

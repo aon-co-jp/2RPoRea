@@ -84,6 +84,10 @@ from views import api  # noqa: E402
 
 app.register_blueprint(api, url_prefix="/api")
 
+from admin import admin  # noqa: E402
+
+app.register_blueprint(admin)
+
 
 @app.errorhandler(403)
 def forbidden(e):

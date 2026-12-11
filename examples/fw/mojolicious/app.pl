@@ -56,10 +56,15 @@ group {
 group {
   under '/me' => sub ($c) {
     $c->stash(user => $c->param('u'), role => 'member');
-    return 1 if $c->param('key') eq 'k1';
+    return 1 unless $c->param('key') ne 'k1';
     $c->render(text => 'login first', status => 401);
     return undef;
   };
-  get '/info' => sub ($c) { $c->render(json => {user => $c->stash('user'), role => $c->stash('role')}) };
+  get '/info' => sub ($c) { $c->render(json => {user => $c->stash('user'), role => $c->stash('role'), plan => $c->stash('plan')}) };
+  get '/who' => sub ($c) { $c->render(text => 'who ' . $c->stash('nick')) };
+};
+group {
+  under '/blank' => sub ($c) { return 1 if $c->param('m') eq ''; return; };
+  get '/x' => sub ($c) { $c->render(text => 'blank ok') };
 };
 app->start;

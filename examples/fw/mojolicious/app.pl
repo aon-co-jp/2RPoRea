@@ -53,4 +53,13 @@ group {
     get '/z' => sub ($c) { $c->render(text => 'two gates') };
   };
 };
+group {
+  under '/me' => sub ($c) {
+    $c->stash(user => $c->param('u'), role => 'member');
+    return 1 if $c->param('key') eq 'k1';
+    $c->render(text => 'login first', status => 401);
+    return undef;
+  };
+  get '/info' => sub ($c) { $c->render(json => {user => $c->stash('user'), role => $c->stash('role')}) };
+};
 app->start;

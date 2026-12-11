@@ -278,3 +278,20 @@ def test_mojo_two_gates_and_dancer_any_get():
     assert "outer" in t and "two gates" in t
     d = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "dancer"))}
     assert "is_err()" not in str(d[("GET", "/anyd")][3]) and "is_err()" in str(d[("POST", "/anyd")][3])
+
+
+def test_bottle_class_plugin_and_skip_by_name():
+    r = {x[1]: x for x in pyweb.routes(os.path.join(EX, "bottle"))}
+    assert "x-stamp" in str(r["/stamped"][3]) and "x-stamp" not in str(r["/unstamped"][3])
+
+
+def test_mojo_gate_stash():
+    r = {x[1]: x for x in perl.routes(os.path.join(EX, "mojolicious"))}
+    t = str(r["/me/info"][3])
+    assert "member" in t and "login first" in t and 'input.get(\\"u\\")' in t.replace('"', '\\"') or 'input.get("u")' in t
+
+
+def test_gate_stash_on_placeholder_is_501(tmp_path):
+    (tmp_path / "a.pl").write_text("use Mojolicious::Lite;\ngroup {\n  under '/g' => sub ($c) { $c->stash(id => 'x'); return 1; };\n"
+                                   "  get '/:id' => sub ($c) { $c->render(text => $c->stash('id')) };\n};\napp->start;\n")
+    assert perl.routes(str(tmp_path))[0][3] is None

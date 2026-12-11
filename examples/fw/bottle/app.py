@@ -118,3 +118,29 @@ def guarded():
 @app.get("/skipped", apply=[need_key], skip=[need_key])
 def skipped():
     return "open"
+
+
+class StampPlugin:
+    """Bottle class plugin (api 2): tags every response that returns normally."""
+    name = "stamp"
+    api = 2
+
+    def setup(self, app):
+        pass
+
+    def apply(self, callback, route):
+        def wrapper(*args, **kwargs):
+            rv = callback(*args, **kwargs)
+            response.set_header("X-Stamp", "yes")
+            return rv
+        return wrapper
+
+
+@app.get("/stamped", apply=[StampPlugin()])
+def stamped():
+    return "stamped"
+
+
+@app.get("/unstamped", apply=[StampPlugin()], skip=["stamp"])
+def unstamped():
+    return "plain"

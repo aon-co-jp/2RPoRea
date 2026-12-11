@@ -33,7 +33,9 @@ ENDPOINTS = {}  # Flask url_for endpoint -> path, for routes without placeholder
 LOOSE_MARK = "\x00loose"
 LOOSE = set()
 DFLT_MARK = "\x00dflt%d"
-DEFAULTS = []  # Flask route defaults= dicts, referenced from paths by DFLT_MARK  # Flask rules declared with strict_slashes=False (final paths)
+DEFAULTS = []
+RD_MARK = "\x00rd%d"
+REDIRS = []  # (target path, defaults) for rules that redirect when their values equal another rule's defaults  # Flask route defaults= dicts, referenced from paths by DFLT_MARK  # Flask rules declared with strict_slashes=False (final paths)
 TREES = {}  # (METHOD, path, file) -> (response tree, int params), filled by routes() for reaxt_bridge
 
 
@@ -679,11 +681,37 @@ def _handle_errors(node, handlers, fw):
     return node
 
 
+def _with_default_redirect(tr, rd, ints):
+    """Werkzeug: when the values matched by this rule equal another rule's defaults, answer 308 to that rule
+    (query kept). Int converters compare as integers (`/page/01` equals 1), others as the raw segment."""
+    target, vals = rd
+    conds = []
+    for k, v in vals.items():
+        if k in ints and isinstance(v, int) and not isinstance(v, bool):
+            conds.append("params.get(%s).filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok()) == Some(%d)" % (_rs(k), v))
+        elif isinstance(v, str):
+            conds.append("params.get(%s) == Some(%s)" % (_rs(k), _rs(v)))
+        else:
+            return tr
+    loc = ("{ let loc = match req.uri().query() { Some(q) => format!(\"{}?{}\", %s, q), None => %s.to_string() }; "
+           "let mut r = hyper_compat::text_response(StatusCode::PERMANENT_REDIRECT, \"text/plain; charset=utf-8\", \"\"); "
+           "r.headers_mut().insert(\"location\", loc.parse().unwrap()); return r; }") % (_rs(target), _rs(target))
+    return ("raw", "if %s %s " % (" && ".join(conds), loc) + tr[1], tr[2])
+
+
+def _rs(x):
+    return '"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
     dm = re.search(r"\x00dflt(\d+)", path)
     if dm:
         path = path[:dm.start()] + path[dm.end():]
         fn = _with_defaults(fn, DEFAULTS[int(dm.group(1))])
+    rd = re.search(r"\x00rd(\d+)", path)
+    if rd:
+        path = path[:rd.start()] + path[rd.end():]
+        rd = REDIRS[int(rd.group(1))]
     if path.endswith(LOOSE_MARK):
         path = path[:-len(LOOSE_MARK)]
         LOOSE.add(path)
@@ -732,6 +760,8 @@ def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
             tr = ("json", rsemit.const(node_[1]))
         else:
             tr = rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False, err_headers=fx_err, not_found=NOT_FOUND[0] if fw == "flask" else None)
+        if rd and "<" not in rd[0]:
+            tr = _with_default_redirect(tr if tr[0] == "raw" else rsemit.response("tree", node_, 200, ints, "query", "None", (), json_strict=False, err_headers=fx_err), rd, ints)
     except (_No, ValueError) as e:
         rp = re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", path)
         params = re.findall(r":(\w+)", rp)
@@ -923,6 +953,7 @@ def routes(root: str) -> list:
     NOT_FOUND[0] = None
     LOOSE.clear()
     DEFAULTS.clear()
+    REDIRS.clear()
     if 404 in errs.get(None, {}):
         # Flask runs before_request hooks, then raises the routing 404, which the app's handler answers;
         # after_request hooks still add their headers
@@ -965,12 +996,28 @@ def routes(root: str) -> list:
     for rel, fw, tree in files:
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                rules = []
                 for d in node.decorator_list:
                     owner = d.func.value.id if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and isinstance(d.func.value, ast.Name) else None
                     fake = type("F", (), {"decorator_list": [d]})
                     for methods, path in _decorated(fake, fw):
-                        extra = plugin_hooks(owner, d) if fw == "bottle" else []
-                        _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner) + extra, errors_for(owner))
+                        rules.append((d, owner, methods, path))
+                # Werkzeug: a rule whose arguments equal another rule's defaults keys (same view) redirects with
+                # 308 to that rule when the matched values equal the defaults (`/users/page/1` -> `/users/`)
+                dflt = []
+                for d, owner, methods, path in rules:
+                    dm = re.search(r"\x00dflt(\d+)", path)
+                    if dm and DEFAULTS[int(dm.group(1))]:
+                        dflt.append((_join(prefix.get(owner, ""), path[:dm.start()]).replace(LOOSE_MARK, ""), DEFAULTS[int(dm.group(1))]))
+                for d, owner, methods, path in rules:
+                    if fw == "flask" and "\x00dflt" not in path:
+                        args = set(re.findall(r"<(?:\w+:)?(\w+)(?::\w+)?>", path))
+                        hit = next((x for x in dflt if args and set(x[1]) == args), None)
+                        if hit:
+                            REDIRS.append(hit)
+                            path += RD_MARK % (len(REDIRS) - 1)
+                    extra = plugin_hooks(owner, d) if fw == "bottle" else []
+                    _translate(node, methods, _join(prefix.get(owner, ""), path), fw, rel, out, hooks_for(owner) + extra, errors_for(owner))
             if fw == "bottle" and isinstance(node, ast.Call) and _fname(node) in ("route",) + _METHODS:
                 # Bottle app.route('/p', 'GET', view) / app.get('/p', callback=view): a route without a decorator
                 cb = next((k.value for k in node.keywords if k.arg == "callback"), None)

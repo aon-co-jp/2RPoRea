@@ -329,7 +329,7 @@ def test_dancer_method_list_and_regex_listed():
     assert ("GET", "/both") in r and ("POST", "/both") in r and ("PUT", "/both") not in r
     # anchored simple regex: served with a placeholder; unanchored: listed only
     assert ("GET", "/re/:n") in r and r[("GET", "/re/:n")][3] is not None
-    assert "is_ascii_digit" in r[("GET", "/re/:n")][3][1]
+    assert "_nd(c)" in r[("GET", "/re/:n")][3][1]
     assert any("loose" in m and "regex route" in m for m in perl.MISSING)
     assert not any("/re/" in m for m in perl.MISSING)
 
@@ -363,10 +363,17 @@ def test_dancer_regex_rest_and_split_segment():
     assert ("GET", "/files/*p") in r and r[("GET", "/files/*p")][3] is not None
     sp = r[("GET", "/span/:_g2")][3][1]
     assert 'params.0.insert("a"' in sp and 'starts_with("-")' in sp and 'starts_with(".txt")' in sp
-    assert ("GET", "/span/:_g2", "app.pl") not in perl.NODES  # no Reaxt input for a split segment
+    assert perl.FIELDS[("GET", "/span/:_g2", "app.pl")] == ["a", "b"]  # Reaxt: one input per piece
     assert ("GET", "/files/*p", "app.pl") in perl.NODES
 
 
 def test_flask_string_defaults_decoded():
     r = {(x[0], x[1]): x for x in pyweb.routes(os.path.join(EX, "flask"))}
     assert 'form_decode' in r[("GET", "/lang/:code")][3][1] and 'Some("ja jp")' in r[("GET", "/lang/:code")][3][1]
+
+
+def test_mojo_restrictions_and_unicode_digits():
+    r = {(x[0], x[1]): x for x in perl.routes(os.path.join(EX, "mojolicious"))}
+    assert "_nd(c)" in r[("GET", "/num/:id")][3][1]
+    assert 'matches!(v.as_str(), "csv" | "json")' in r[("GET", "/fmt/:kind")][3][1]
+    assert "(0x660, 0x669)" in perl.ND_FN  # Arabic-Indic digits are \\d in Perl

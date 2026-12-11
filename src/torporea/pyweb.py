@@ -30,6 +30,10 @@ NOT_PORTED = []  # notes for MIGRATION.md: code that does not change responses a
 EXC_BASES = {}  # project exception class -> its (single) base class name
 NOT_FOUND = [None]
 ENDPOINTS = {}  # Flask url_for endpoint -> path, for routes without placeholders  # Flask app-level 404 handler as a response tree (None: none / not translatable)
+LOOSE_MARK = "\x00loose"
+LOOSE = set()
+DFLT_MARK = "\x00dflt%d"
+DEFAULTS = []  # Flask route defaults= dicts, referenced from paths by DFLT_MARK  # Flask rules declared with strict_slashes=False (final paths)
 TREES = {}  # (METHOD, path, file) -> (response tree, int params), filled by routes() for reaxt_bridge
 
 
@@ -461,6 +465,32 @@ def _framework(src: str):
     return None
 
 
+class _Subst(ast.NodeTransformer):
+    def __init__(self, vals):
+        self.vals = vals
+
+    def visit_Name(self, n):
+        if isinstance(n.ctx, ast.Load) and n.id in self.vals:
+            return ast.copy_location(ast.Constant(self.vals[n.id]), n)
+        return n
+
+
+def _with_defaults(fn, vals):
+    """Flask `defaults={'k': V}`: the view gets k=V for this rule, so k is replaced by the literal V in a copy
+    of the function (k is dropped from its parameters). Non-literal defaults give an untranslatable body (501)."""
+    import copy
+    f = copy.deepcopy(fn)
+    if vals is None:
+        f.body = [ast.Return(ast.Call(func=ast.Name("non_literal_defaults", ast.Load()), args=[], keywords=[]))]
+        return f
+    if any(isinstance(n, ast.Name) and n.id in vals and not isinstance(n.ctx, ast.Load) for n in ast.walk(f)):
+        f.body = [ast.Return(ast.Call(func=ast.Name("default_reassigned", ast.Load()), args=[], keywords=[]))]
+        return f
+    f.args.args = [a for a in f.args.args if a.arg not in vals]
+    f.body = [_Subst(vals).visit(st) for st in f.body]
+    return f
+
+
 def _decorated(fn, fw):
     """Yield (methods, path) for each route decorator."""
     for d in fn.decorator_list:
@@ -469,6 +499,16 @@ def _decorated(fn, fw):
         name = _fname(d)
         path = d.args[0].value
         kw = {k.arg: k.value for k in d.keywords}
+        if fw == "flask" and isinstance(kw.get("strict_slashes"), ast.Constant) and kw["strict_slashes"].value is False:
+            path += LOOSE_MARK  # strict_slashes=False: both '/p' and '/p/' are served
+        if fw == "flask" and "defaults" in kw:
+            dv = kw["defaults"]
+            if isinstance(dv, ast.Dict) and all(isinstance(k, ast.Constant) and isinstance(k.value, str)
+                                                 and isinstance(v, ast.Constant) for k, v in zip(dv.keys, dv.values)):
+                DEFAULTS.append({k.value: v.value for k, v in zip(dv.keys, dv.values)})
+            else:
+                DEFAULTS.append(None)  # not literal: the route answers 501
+            path += DFLT_MARK % (len(DEFAULTS) - 1)
         if name in _METHODS:
             yield [name.upper()], path
         elif name == "route":
@@ -640,6 +680,13 @@ def _handle_errors(node, handlers, fw):
 
 
 def _translate(fn, methods, path, fw, rel, out, hooks=(), errors=None):
+    dm = re.search(r"\x00dflt(\d+)", path)
+    if dm:
+        path = path[:dm.start()] + path[dm.end():]
+        fn = _with_defaults(fn, DEFAULTS[int(dm.group(1))])
+    if path.endswith(LOOSE_MARK):
+        path = path[:-len(LOOSE_MARK)]
+        LOOSE.add(path)
     tr, why = None, ""
     try:
         for kind, h in hooks:
@@ -874,6 +921,8 @@ def routes(root: str) -> list:
         # Bottle: the decorated app's hooks; module-level @hook(...) belongs to the default app (owner None)
         return hooks.get(owner, []) + ([] if owner in fw_of else hooks.get(None, []))
     NOT_FOUND[0] = None
+    LOOSE.clear()
+    DEFAULTS.clear()
     if 404 in errs.get(None, {}):
         # Flask runs before_request hooks, then raises the routing 404, which the app's handler answers;
         # after_request hooks still add their headers
@@ -952,8 +1001,7 @@ def routes(root: str) -> list:
                     else:
                         continue
                     _translate(funcs[rel][vf.id], methods, _join(prefix.get(owner, ""), node.args[0].value), fw, rel, out, hooks_for(owner), errors_for(owner))
-    # Werkzeug answers the bare form of a rule ending in '/' with 308 (and strict_slashes=False serves both);
-    # RPoem's router already treats '/p' and '/p/' as the same path, so both forms are served (no 308)
+    # Werkzeug answers the bare form of a rule ending in '/' with 308: emitted in write() (router strict mode)
     return out
 
 
@@ -1036,6 +1084,11 @@ def _name(e):
     return e.id if isinstance(e, ast.Name) else e.attr if isinstance(e, ast.Attribute) else None
 
 
+_REDIRECT_SLASH = ("{ let loc = match req.uri().query() { Some(q) => format!(\"{}/?{}\", req.uri().path(), q), None => format!(\"{}/\", req.uri().path()) }; "
+                   "let mut r = hyper_compat::text_response(StatusCode::PERMANENT_REDIRECT, \"text/plain; charset=utf-8\", \"\"); "
+                   "r.headers_mut().insert(\"location\", loc.parse().unwrap()); r }")
+
+
 def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     rts = routes(root)
     rp = os.path.abspath(rpoem_path).replace("\\", "/")
@@ -1043,7 +1096,22 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
     nf = NOT_FOUND[0]
     nf_tr = rsemit.response("tree", nf, 200, (), "query", "None", (), json_strict=False) if nf is not None else None
     extra_rt = [("GET", "/__rporea_not_found__", [], nf_tr, "")] if nf_tr is not None else []
-    main = render_main([r[:5] for r in rts] + extra_rt, laravel=False)
+    slash_rt = []
+    if any(r[5] == "flask" for r in rts):
+        # Werkzeug: a rule ending in '/' answers its bare form with 308 to the slash form (query kept);
+        # strict_slashes=False serves both; a rule without the slash does not match '/p/' (router strict mode)
+        loose = {re.sub(r"<(?:\w+:)?(\w+)(?::\w+)?>", r":\1", x) for x in LOOSE}
+        have = {(r[0], r[1]) for r in rts}
+        for r in rts:
+            if r[5] != "flask" or len(r[1]) < 2 or not r[1].endswith("/") or (r[0], r[1][:-1]) in have:
+                continue
+            bare = r[1][:-1]
+            if r[1] in loose:
+                slash_rt.append((r[0], bare, r[2], r[3], r[4]))
+            else:
+                slash_rt.append((r[0], bare, r[2], ("raw", _REDIRECT_SLASH, False), r[4]))
+            have.add((r[0], bare))
+    main = render_main([r[:5] for r in rts] + slash_rt + extra_rt, laravel=False)
     if extra_rt:
         # serve the app's 404 handler for unmatched paths of any method (Router::not_found; 405 stays the router's)
         m = re.search(r'\s*\.at\("/__rporea_not_found__", get\((h\d+)\(\)\)\)', main)
@@ -1052,6 +1120,11 @@ def write(root: str, out: str, rpoem_path: str = "F:/RPoem") -> dict:
         old = "Server::new(TcpListener::bind(([127, 0, 0, 1], port))).run(app).await"
         assert old in main
         main = main.replace(old, "open_runo_poem_compat::hyper_compat::serve(app.build().not_found(%s()), std::net::SocketAddr::from(([127, 0, 0, 1], port))).await" % m.group(1), 1)
+    if any(r[5] == "flask" for r in rts):
+        old = "Server::new(TcpListener::bind(([127, 0, 0, 1], port))).run(app).await"
+        if old in main:
+            main = main.replace(old, "open_runo_poem_compat::hyper_compat::serve(app.build(), std::net::SocketAddr::from(([127, 0, 0, 1], port))).await", 1)
+        main = main.replace("serve(app.build()", "serve(app.build().strict_slashes(true)", 1)
     main = main.replace("PHP(Laravel)", "Python(Flask/Bottle)").replace("(Laravel)", "(Flask/Bottle)").replace("unwrap_or(3002)", "unwrap_or(3004)")
     # Bottle serialises with json.dumps (source key order); Flask sorts keys, which is serde_json's default
     sj = '{ version = "1", features = ["preserve_order"] }' if any(r[5] == "bottle" for r in rts) else '"1"'
